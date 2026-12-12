@@ -93,7 +93,7 @@ Jedes Release enthält versionierte Archive, `SHA256SUMS` und `install.sh`. Die 
 curl -fsSL https://raw.githubusercontent.com/M4TZ3-op/CrowdNFO-cli/main/install.sh | sudo bash
 ```
 
-Das Skript erkennt Linux und `amd64`/`arm64`, lädt die neueste **stabile** Version (keine Pre-Releases), prüft die SHA-256-Prüfsumme und bricht bei Abweichungen ab. Danach:
+Das Skript erkennt Linux und `amd64`/`arm64`, lädt die neueste **stabile** Version (keine Pre-Releases), prüft die SHA-256-Prüfsumme und bricht bei Abweichungen ab. Für die Ersteinrichtung wird ein Terminal benötigt; ohne TTY bricht der Installer mit einem Hinweis ab. Danach:
 
 - installiert es das Binary nach `/usr/local/bin/crowdnfo-cli`,
 - legt den nicht privilegierten Benutzer `crowdnfo` an,
