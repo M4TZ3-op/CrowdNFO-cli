@@ -1,0 +1,26 @@
+[Unit]
+Description=CrowdNFO CLI watcher
+Documentation=file:/usr/local/share/doc/crowdnfo-cli/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=crowdnfo
+Group=crowdnfo
+WorkingDirectory=/var/lib/crowdnfo-cli
+EnvironmentFile=-/etc/crowdnfo-cli/crowdnfo-cli.env
+ExecStart=/usr/local/bin/crowdnfo-cli watch --config /etc/crowdnfo-cli/config.json
+Restart=on-failure
+RestartSec=30
+StateDirectory=crowdnfo-cli
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/crowdnfo-cli
+# Scan folders must be readable by the service user. Add them where needed, e.g.:
+# ReadOnlyPaths=/srv/downloads
+
+[Install]
+WantedBy=multi-user.target

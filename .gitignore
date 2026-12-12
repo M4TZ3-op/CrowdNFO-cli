@@ -1,0 +1,9 @@
+# build output
+/crowdnfo-cli
+/crowdnfo-cli.exe
+
+# runtime data
+*.log
+*.log.*
+*-state.json
+*-state.json.lock
