@@ -83,6 +83,7 @@ jobs:
           go test ./...
           bash -n install.sh
           bash install.sh --self-test
+          sh -n docker-entrypoint.sh
           docker compose config --quiet
           docker compose -f docker-compose.build.yml config --quiet
 
@@ -112,7 +113,7 @@ jobs:
                 -o "dist/${name}/crowdnfo-cli${ext}" ./cmd/crowdnfo-cli
 
             cp README.md README.en.md config.example.json "dist/${name}/"
-            cp Dockerfile docker-compose.yml docker-compose.build.yml .dockerignore config.docker.example.json "dist/${name}/"
+            cp Dockerfile docker-entrypoint.sh docker-compose.yml docker-compose.build.yml .dockerignore config.docker.example.json "dist/${name}/"
             cp install.sh "dist/${name}/"
             cp -r deploy "dist/${name}/deploy"
 

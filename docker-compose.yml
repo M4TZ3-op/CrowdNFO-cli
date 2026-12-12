@@ -34,7 +34,8 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    command: ["watch", "--config", "/config/config.json"]
+    # CROWDNFO_CLI_CONFIG=/config/config.json comes from the image.
+    command: ["watch"]
 
 volumes:
   crowdnfo-data:

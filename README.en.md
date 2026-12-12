@@ -141,11 +141,11 @@ Download the archive and checksum directly from the [release page](https://githu
 
 ```bash
 mkdir -p /tmp/crowdnfo && cd /tmp/crowdnfo
-curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.2/SHA256SUMS
-curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.2/crowdnfo-cli_1.4.2_linux_amd64.tar.gz
+curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.3/SHA256SUMS
+curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.3/crowdnfo-cli_1.4.3_linux_amd64.tar.gz
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf crowdnfo-cli_1.4.2_linux_amd64.tar.gz
-sudo install -m 0755 crowdnfo-cli_1.4.2_linux_amd64/crowdnfo-cli /usr/local/bin/crowdnfo-cli
+tar -xzf crowdnfo-cli_1.4.3_linux_amd64.tar.gz
+sudo install -m 0755 crowdnfo-cli_1.4.3_linux_amd64/crowdnfo-cli /usr/local/bin/crowdnfo-cli
 crowdnfo-cli version
 ```
 
@@ -157,17 +157,30 @@ For ARM servers use `linux_arm64` and the matching version. Windows users unzip 
 
 ```bash
 # Update the version in cmd/crowdnfo-cli/main.go
-git tag v1.4.2
-git push origin v1.4.2
+git tag v1.4.3
+git push origin v1.4.3
 ```
 
-Tags containing `-` are prereleases and are not selected by the installer. The release title is `crowdnfo-cli v1.4.2`; assets contain the same version.
+Tags containing `-` are prereleases and are not selected by the installer. The release title is `crowdnfo-cli v1.4.3`; assets contain the same version.
 
 ## Docker
 
 The image uses a multi-stage build and contains neither Go nor source code in the final layer. It runs as unprivileged user `10001:10001` and handles `SIGTERM` cleanly. Prebuilt images for `linux/amd64` and `linux/arm64` are published to the GitHub Container Registry (GHCR).
 
 Inside the container the tool behaves like the local CLI: without a command the start page appears and offers `setup` when no configuration exists; afterwards `scan`, `watch`, `dashboard` and `state` work with the same options. Configuration lives in `/config`, state and logs in `/data` – no `--config` is needed inside the container.
+
+When the configuration is missing, `watch` does not crash-loop: the container shows the start page, waits for `/config/config.json` and starts watching as soon as setup created it. During that phase this is enough:
+
+```bash
+docker compose run --rm crowdnfo-cli setup
+```
+
+Open a console in the running container (also via the Unraid console button):
+
+```bash
+docker exec -it crowdnfo-cli sh
+crowdnfo-cli setup
+```
 
 ### Use the prebuilt image (no source code)
 
@@ -196,18 +209,18 @@ docker run -it --rm \
   -v "$PWD/config:/config" \
   -v /srv/downloads:/media:ro \
   -v crowdnfo-data:/data \
-  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.2
+  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.3
 ```
 
-Without a command the start page appears; if the configuration is missing, setup is offered. Individual commands work exactly like locally:
+Without a command the start page appears followed by a shell; if the configuration is missing, setup is offered. Run `docker run -it --rm -v "$PWD/config:/config" ghcr.io/m4tz3-op/crowdnfo-cli:1.4.3 sh` for a shell directly. Individual commands work exactly like locally:
 
 ```bash
 docker run -it --rm -v "$PWD/config:/config" -v /srv/downloads:/media:ro -v crowdnfo-data:/data \
-  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.2 setup
+  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.3 setup
 docker run --rm -v "$PWD/config:/config" -v /srv/downloads:/media:ro -v crowdnfo-data:/data \
-  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.2 scan --dry-run
+  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.3 scan --dry-run
 docker run --rm -v "$PWD/config:/config" -v /srv/downloads:/media:ro -v crowdnfo-data:/data \
-  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.2 dashboard
+  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.3 dashboard
 ```
 
 Continuous operation with Compose:
@@ -225,7 +238,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Image tags: `1.4.2` (exact), `1.4` (patch updates, the default in the Compose file) and `latest` (newest stable release). Prereleases only receive their own tag. For reproducible installs pin the exact tag or digest: `CROWDNFO_IMAGE=ghcr.io/m4tz3-op/crowdnfo-cli@sha256:…`.
+Image tags: `1.4.3` (exact), `1.4` (patch updates, the default in the Compose file) and `latest` (newest stable release). Prereleases only receive their own tag. For reproducible installs pin the exact tag or digest: `CROWDNFO_IMAGE=ghcr.io/m4tz3-op/crowdnfo-cli@sha256:…`.
 
 ### Build your own image
 

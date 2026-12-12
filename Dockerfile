@@ -22,6 +22,8 @@ RUN apk add --no-cache ca-certificates tzdata mediainfo \
     && install -d -m 0750 -o crowdnfo -g crowdnfo /data
 
 COPY --from=build /out/crowdnfo-cli /usr/local/bin/crowdnfo-cli
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh
 
 WORKDIR /data
 USER 10001:10001
@@ -36,4 +38,4 @@ STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["/usr/local/bin/crowdnfo-cli", "version"]
 
-ENTRYPOINT ["/usr/local/bin/crowdnfo-cli"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

@@ -169,11 +169,11 @@ Falls der Installer nicht verwendet werden soll, lade Archiv und Prüfsummen dir
 
 ```bash
 mkdir -p /tmp/crowdnfo && cd /tmp/crowdnfo
-curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.2/SHA256SUMS
-curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.2/crowdnfo-cli_1.4.2_linux_amd64.tar.gz
+curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.3/SHA256SUMS
+curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.3/crowdnfo-cli_1.4.3_linux_amd64.tar.gz
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf crowdnfo-cli_1.4.2_linux_amd64.tar.gz
-sudo install -m 0755 crowdnfo-cli_1.4.2_linux_amd64/crowdnfo-cli /usr/local/bin/crowdnfo-cli
+tar -xzf crowdnfo-cli_1.4.3_linux_amd64.tar.gz
+sudo install -m 0755 crowdnfo-cli_1.4.3_linux_amd64/crowdnfo-cli /usr/local/bin/crowdnfo-cli
 crowdnfo-cli version
 ```
 
@@ -185,11 +185,11 @@ Der Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) ba
 
 ```bash
 # Version in cmd/crowdnfo-cli/main.go anpassen
-git tag v1.4.2
-git push origin v1.4.2
+git tag v1.4.3
+git push origin v1.4.3
 ```
 
-Tags mit `-` (z. B. `v1.3.1-rc1`) werden als Pre-Release markiert und vom Installer nicht als „latest“ gewählt. Der Release-Titel lautet `crowdnfo-cli v1.4.2`; die Assets enthalten dieselbe Versionsnummer.
+Tags mit `-` (z. B. `v1.3.1-rc1`) werden als Pre-Release markiert und vom Installer nicht als „latest“ gewählt. Der Release-Titel lautet `crowdnfo-cli v1.4.3`; die Assets enthalten dieselbe Versionsnummer.
 
 Falls der Release-Schritt mit fehlenden Rechten abbricht: Im Repository unter **Settings → Actions → General → Workflow permissions** „Read and write permissions“ erlauben. Der Workflow fordert bereits `contents: write` an.
 
@@ -198,6 +198,19 @@ Falls der Release-Schritt mit fehlenden Rechten abbricht: Im Repository unter **
 Das Image wird mehrstufig gebaut und enthält im finalen Layer weder Go noch Quellcode. Es läuft als nicht privilegierter Benutzer `10001:10001` und beendet sich bei `SIGTERM` sauber. Fertige Images für `linux/amd64` und `linux/arm64` liegen in der GitHub Container Registry (GHCR).
 
 Im Container verhält sich das Tool wie die lokale CLI: ohne Befehl erscheint die Startseite und bietet bei fehlender Einrichtung `setup` an; danach funktionieren `scan`, `watch`, `dashboard` und `state` mit denselben Optionen. Die Konfiguration liegt in `/config`, State und Logs in `/data` – ein `--config` ist im Container nicht nötig.
+
+Fehlt die Konfiguration, startet `watch` nicht in einer Neustart-Schleife: Der Container zeigt die Startseite, wartet auf `/config/config.json` und startet die Überwachung automatisch, sobald die Einrichtung sie angelegt hat. In dieser Phase genügt:
+
+```bash
+docker compose run --rm crowdnfo-cli setup
+```
+
+Konsole im laufenden Container (auch bei Unraid über den Konsolen-Button):
+
+```bash
+docker exec -it crowdnfo-cli sh
+crowdnfo-cli setup
+```
 
 ### Fertiges Image nutzen (ohne Quellcode)
 
@@ -226,18 +239,18 @@ docker run -it --rm \
   -v "$PWD/config:/config" \
   -v /srv/downloads:/media:ro \
   -v crowdnfo-data:/data \
-  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.2
+  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.3
 ```
 
-Ohne Befehl startet die Startseite; fehlt die Konfiguration, wird die Einrichtung angeboten. Einzelne Befehle funktionieren genauso wie lokal:
+Ohne Befehl startet die Startseite und anschließend eine Shell; fehlt die Konfiguration, wird die Einrichtung angeboten. Eine Shell direkt öffnest du mit `docker run -it --rm -v "$PWD/config:/config" ghcr.io/m4tz3-op/crowdnfo-cli:1.4.3 sh`. Einzelne Befehle funktionieren genauso wie lokal:
 
 ```bash
 docker run -it --rm -v "$PWD/config:/config" -v /srv/downloads:/media:ro -v crowdnfo-data:/data \
-  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.2 setup
+  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.3 setup
 docker run --rm -v "$PWD/config:/config" -v /srv/downloads:/media:ro -v crowdnfo-data:/data \
-  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.2 scan --dry-run
+  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.3 scan --dry-run
 docker run --rm -v "$PWD/config:/config" -v /srv/downloads:/media:ro -v crowdnfo-data:/data \
-  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.2 dashboard
+  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.3 dashboard
 ```
 
 Dauerbetrieb mit Compose:
@@ -255,7 +268,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Image-Tags: `1.4.2` (exakt), `1.4` (Patch-Updates, Standard im Compose-File) und `latest` (neueste stabile Version). Prereleases erhalten nur ihren eigenen Tag. Für reproduzierbare Installationen den exakten Tag oder den Digest verwenden: `CROWDNFO_IMAGE=ghcr.io/m4tz3-op/crowdnfo-cli@sha256:…`.
+Image-Tags: `1.4.3` (exakt), `1.4` (Patch-Updates, Standard im Compose-File) und `latest` (neueste stabile Version). Prereleases erhalten nur ihren eigenen Tag. Für reproduzierbare Installationen den exakten Tag oder den Digest verwenden: `CROWDNFO_IMAGE=ghcr.io/m4tz3-op/crowdnfo-cli@sha256:…`.
 
 ### Eigenes Image bauen
 
@@ -352,7 +365,7 @@ Befehle:
 
 Exit-Codes: `0` = Lauf ohne Fehler, `1` = fehlgeschlagene Uploads, ausstehende Wiederholungen (Backoff) bzw. nicht erreichbarer Scan-Ordner, `2` = Nutzungs-/Konfigurationsfehler, `3` = Authentifizierungsfehler (API-Key). Ein Lauf mit fehlgeschlagenen Uploads oder ausstehenden Wiederholungen meldet nie „OK“. `setup` endet bei Abbruch mit `0`, bei fehlenden Pflichtangaben im nicht-interaktiven Modus mit `2`; `dashboard` liefert bei Lesefehlern `1`, bei Konfigurationsfehlern `2`.
 
-`crowdnfo-cli version` zeigt die eingebettete Version sowie Commit und Build-Zeit der CI-Binaries, z. B. `crowdnfo-cli 1.4.2 (commit abc1234, built 2026-12-12T13:00:00Z)`.
+`crowdnfo-cli version` zeigt die eingebettete Version sowie Commit und Build-Zeit der CI-Binaries, z. B. `crowdnfo-cli 1.4.3 (commit abc1234, built 2026-12-12T13:00:00Z)`.
 
 `crowdnfo-cli state list` zeigt pro Release-Ordner die gespeicherten Artefakte (NFO, MediaInfo, FileList) mit Ergebnis, Zeitstempel und Fingerprint-Präfix, dazu offene Fehler mit nächstem Versuch und den Hash-Cache. `state list --json` liefert denselben Inhalt maschinenlesbar.
 
