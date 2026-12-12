@@ -113,22 +113,7 @@ Das Skript erkennt die Linux-Distribution und `amd64`/`arm64`, lädt die neueste
 
 Mit `CROWDNFO_SERVICE_USER` kann stattdessen ein **vorhandener** Benutzer gewählt werden; dieser wird nicht angelegt. Der Dienst läuft nie unbeabsichtigt als root. Der Benutzer muss die Scan-Ordner lesen und die State-/Logpfade beschreiben können. Der Installer ändert keine Rechte an den Scan-Ordnern, sondern erklärt bei fehlendem Zugriff, wie man sie gezielt freigibt.
 
-Das Repository ist derzeit privat. Deshalb funktioniert die Raw-URL nur nach Anmeldung. Für die Ein-Befehl-Variante mit GitHub CLI:
-
-```bash
-gh auth login
-export GITHUB_TOKEN="$(gh auth token)"
-gh api repos/M4TZ3-op/CrowdNFO-cli/contents/install.sh --jq .content \
-  | base64 -d | sudo -E bash
-```
-
-Alternativ `install.sh` im Browser herunterladen und mit gesetztem `GITHUB_TOKEN` als root ausführen:
-
-```bash
-sudo GITHUB_TOKEN="$(gh auth token)" bash ./install.sh
-```
-
-Bei einem öffentlichen Repository genügt der einfache `curl`-Befehl. Der Installer benötigt für ein privates Repository ein Token mit Lesezugriff auf Releases (`GITHUB_TOKEN` oder `GH_TOKEN`).
+Das Repository ist öffentlich; der obige `curl`-Befehl funktioniert ohne GitHub-Anmeldung. Für private Forks oder eigene Mirrors kann der Installer weiterhin mit einem Token für Lesezugriff auf Releases verwendet werden (`GITHUB_TOKEN` oder `GH_TOKEN`).
 
 ### Konfiguration, API-Key und State
 
@@ -173,32 +158,23 @@ Einfach denselben Installer erneut ausführen:
 curl -fsSL https://raw.githubusercontent.com/M4TZ3-op/CrowdNFO-cli/main/install.sh | sudo bash
 ```
 
-Bei einem privaten Repository stattdessen:
-
-```bash
-export GITHUB_TOKEN="$(gh auth token)"
-gh api repos/M4TZ3-op/CrowdNFO-cli/contents/install.sh --jq .content \
-  | base64 -d | sudo -E bash
-```
-
 Der Installer zeigt die bisherige und die neue Version, lädt die neueste stabile Version, prüft die Prüfsumme, stoppt den Dienst kontrolliert, ersetzt Binary und Unit und startet den Dienst wieder. Schlägt Download, Prüfsummenprüfung, Binary-Installation oder Dienststart fehl, wird das vorherige Binary wiederhergestellt. Konfiguration, API-Key, State und Logs bleiben erhalten.
 
 ### Manueller Download
 
-Falls der Installer nicht verwendet werden soll:
+Falls der Installer nicht verwendet werden soll, lade Archiv und Prüfsummen direkt von der [Release-Seite](https://github.com/M4TZ3-op/CrowdNFO-cli/releases/latest) herunter. Beispiel für die aktuelle Version:
 
 ```bash
-gh auth login
 mkdir -p /tmp/crowdnfo && cd /tmp/crowdnfo
-gh release download -R M4TZ3-op/CrowdNFO-cli --pattern '*linux_amd64*'
-gh release download -R M4TZ3-op/CrowdNFO-cli --pattern 'SHA256SUMS'
+curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.3.0/SHA256SUMS
+curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.3.0/crowdnfo-cli_1.3.0_linux_amd64.tar.gz
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf crowdnfo-cli_*_linux_amd64.tar.gz
-sudo install -m 0755 crowdnfo-cli_*_linux_amd64/crowdnfo-cli /usr/local/bin/crowdnfo-cli
+tar -xzf crowdnfo-cli_1.3.0_linux_amd64.tar.gz
+sudo install -m 0755 crowdnfo-cli_1.3.0_linux_amd64/crowdnfo-cli /usr/local/bin/crowdnfo-cli
 crowdnfo-cli version
 ```
 
-Für ARM-Server `linux_arm64` verwenden. Windows-Nutzer entpacken das ZIP und starten `crowdnfo-cli.exe`. Die Einrichtung (`crowdnfo-cli setup`) und der API-Key erfolgen weiterhin lokal auf dem Zielsystem; der Key ist nicht im Binary enthalten.
+Für ARM-Server `linux_arm64` und die passende Versionsnummer verwenden. Windows-Nutzer entpacken das ZIP und starten `crowdnfo-cli.exe`. Die Einrichtung (`crowdnfo-cli setup`) und der API-Key erfolgen weiterhin lokal auf dem Zielsystem; der Key ist nicht im Binary enthalten.
 
 ### Release-Workflow
 
@@ -210,7 +186,7 @@ git tag v1.3.0
 git push origin v1.3.0
 ```
 
-Tags mit `-` (z. B. `v1.2.3-rc1`) werden als Pre-Release markiert und vom Installer nicht als „latest“ gewählt. Der Release-Titel lautet `crowdnfo-cli v1.2.3`; die Assets enthalten dieselbe Versionsnummer.
+Tags mit `-` (z. B. `v1.3.1-rc1`) werden als Pre-Release markiert und vom Installer nicht als „latest“ gewählt. Der Release-Titel lautet `crowdnfo-cli v1.3.0`; die Assets enthalten dieselbe Versionsnummer.
 
 Falls der Release-Schritt mit fehlenden Rechten abbricht: Im Repository unter **Settings → Actions → General → Workflow permissions** „Read and write permissions“ erlauben. Der Workflow fordert bereits `contents: write` an.
 
