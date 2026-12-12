@@ -70,6 +70,50 @@ Cross-Compile für Linux:
 GOOS=linux GOARCH=amd64 go build -trimpath -o crowdnfo-cli ./cmd/crowdnfo-cli
 ```
 
+## Fertige Binaries über GitHub Releases
+
+Der Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) baut bei einem Tag `v*` automatisch ausführbare Binaries und hängt sie an ein GitHub-Release. Auf dem Server wird dafür **kein Go und kein Build-Tool** benötigt.
+
+Gebaut werden:
+
+- Linux `amd64` und `arm64`
+- Windows `amd64` (`.exe` im ZIP)
+- macOS `amd64` und `arm64`
+
+Jedes Archiv enthält das Binary, `README.md`, `config.example.json` und die Deployment-Dateien. Zusätzlich wird `SHA256SUMS` veröffentlicht. Vor dem Build laufen `gofmt`, `go vet` und `go test ./...`.
+
+Release auslösen:
+
+```bash
+# Versionsnummer in cmd/crowdnfo-cli/main.go prüfen/anpassen, dann:
+git tag v1.2.0
+git push origin v1.2.0
+```
+
+Danach unter **Actions → Release** den Lauf beobachten. Bei Erfolg liegt das Release unter **Releases**. Der Tag muss mit der gewünschten Version übereinstimmen; der Workflow leitet den Dateinamen aus dem Tag ab.
+
+Auf einem Linux-Server (amd64) herunterladen und installieren:
+
+```bash
+VERSION=1.2.0
+curl -fLO "https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v${VERSION}/crowdnfo-cli_${VERSION}_linux_amd64.tar.gz"
+curl -fLO "https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v${VERSION}/SHA256SUMS"
+sha256sum -c SHA256SUMS --ignore-missing
+tar -xzf "crowdnfo-cli_${VERSION}_linux_amd64.tar.gz"
+sudo install -m 0755 "crowdnfo-cli_${VERSION}_linux_amd64/crowdnfo-cli" /usr/local/bin/crowdnfo-cli
+crowdnfo-cli version
+```
+
+Alternativ mit GitHub CLI:
+
+```bash
+gh release download v1.2.0 -R M4TZ3-op/CrowdNFO-cli --pattern '*linux_amd64*'
+```
+
+Für ARM-Server `linux_arm64` verwenden. Windows: das ZIP entpacken und `crowdnfo-cli.exe` starten. Die Einrichtung (`crowdnfo-cli setup`) und der API-Key erfolgen weiterhin lokal auf dem Zielsystem; der Key ist nicht im Binary enthalten.
+
+Falls der Release-Schritt mit fehlenden Rechten abbricht: Im Repository unter **Settings → Actions → General → Workflow permissions** „Read and write permissions“ erlauben. Der Workflow fordert bereits `contents: write` an.
+
 ## CLI
 
 ```
