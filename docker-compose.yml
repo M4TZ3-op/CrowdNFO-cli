@@ -1,10 +1,15 @@
+# Betrieb mit dem fertigen Image von GitHub Container Registry.
+# Kein Quellcode und kein Go auf dem Server nötig:
+#
+#   docker compose pull
+#   docker compose up -d
+#   docker compose logs -f
+#
+# Zum Bauen aus dem Quellcode stattdessen docker-compose.build.yml verwenden.
+
 services:
   crowdnfo-cli:
-    build:
-      context: .
-      args:
-        VERSION: local
-    image: crowdnfo-cli:local
+    image: ${CROWDNFO_IMAGE:-ghcr.io/m4tz3-op/crowdnfo-cli:1.4}
     init: true
     restart: unless-stopped
     read_only: true
@@ -23,6 +28,25 @@ services:
     cap_drop:
       - ALL
     command: ["watch", "--config", "/config/config.json"]
+
+  # Einmalige Einrichtung im Container: docker compose run --rm setup
+  setup:
+    profiles: ["setup"]
+    image: ${CROWDNFO_IMAGE:-ghcr.io/m4tz3-op/crowdnfo-cli:1.4}
+    init: true
+    read_only: true
+    user: "10001:10001"
+    stdin_open: true
+    tty: true
+    volumes:
+      - ./config:/config
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,nodev
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command: ["setup", "--config", "/config/config.json"]
 
 volumes:
   crowdnfo-data:

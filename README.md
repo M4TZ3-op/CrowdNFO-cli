@@ -169,11 +169,11 @@ Falls der Installer nicht verwendet werden soll, lade Archiv und Prüfsummen dir
 
 ```bash
 mkdir -p /tmp/crowdnfo && cd /tmp/crowdnfo
-curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.0/SHA256SUMS
-curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.0/crowdnfo-cli_1.4.0_linux_amd64.tar.gz
+curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.1/SHA256SUMS
+curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.1/crowdnfo-cli_1.4.1_linux_amd64.tar.gz
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf crowdnfo-cli_1.4.0_linux_amd64.tar.gz
-sudo install -m 0755 crowdnfo-cli_1.4.0_linux_amd64/crowdnfo-cli /usr/local/bin/crowdnfo-cli
+tar -xzf crowdnfo-cli_1.4.1_linux_amd64.tar.gz
+sudo install -m 0755 crowdnfo-cli_1.4.1_linux_amd64/crowdnfo-cli /usr/local/bin/crowdnfo-cli
 crowdnfo-cli version
 ```
 
@@ -185,17 +185,62 @@ Der Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) ba
 
 ```bash
 # Version in cmd/crowdnfo-cli/main.go anpassen
-git tag v1.4.0
-git push origin v1.4.0
+git tag v1.4.1
+git push origin v1.4.1
 ```
 
-Tags mit `-` (z. B. `v1.3.1-rc1`) werden als Pre-Release markiert und vom Installer nicht als „latest“ gewählt. Der Release-Titel lautet `crowdnfo-cli v1.4.0`; die Assets enthalten dieselbe Versionsnummer.
+Tags mit `-` (z. B. `v1.3.1-rc1`) werden als Pre-Release markiert und vom Installer nicht als „latest“ gewählt. Der Release-Titel lautet `crowdnfo-cli v1.4.1`; die Assets enthalten dieselbe Versionsnummer.
 
 Falls der Release-Schritt mit fehlenden Rechten abbricht: Im Repository unter **Settings → Actions → General → Workflow permissions** „Read and write permissions“ erlauben. Der Workflow fordert bereits `contents: write` an.
 
 ## Docker
 
-Das Image wird mehrstufig gebaut und enthält im finalen Layer weder Go noch Quellcode. Es läuft als nicht privilegierter Benutzer `10001:10001`, unterstützt `watch` als Standard und beendet sich bei `SIGTERM` sauber.
+Das Image wird mehrstufig gebaut und enthält im finalen Layer weder Go noch Quellcode. Es läuft als nicht privilegierter Benutzer `10001:10001`, unterstützt `watch` als Standard und beendet sich bei `SIGTERM` sauber. Fertige Images für `linux/amd64` und `linux/arm64` liegen in der GitHub Container Registry (GHCR).
+
+### Fertiges Image mit Compose (Server, ohne Quellcode)
+
+Auf dem Server werden weder Go noch Quellcode benötigt:
+
+```bash
+mkdir -p config media
+curl -fsSL -o docker-compose.yml https://raw.githubusercontent.com/M4TZ3-op/CrowdNFO-cli/main/docker-compose.yml
+curl -fsSL -o config/config.json https://raw.githubusercontent.com/M4TZ3-op/CrowdNFO-cli/main/config.docker.example.json
+
+# API-Key ohne Shell-History eingeben
+read -rsp 'CrowdNFO API-Key: ' CROWDNFO_KEY && printf '%s' "$CROWDNFO_KEY" | sudo tee config/api-key.txt >/dev/null
+unset CROWDNFO_KEY
+
+sudo chown -R 10001:10001 config
+sudo chmod 600 config/config.json config/api-key.txt
+```
+
+`config/config.json` nutzt `/media` als Scan-Ordner und schreibt State, Status und Log nach `/data`. In `docker-compose.yml` die Zeile `./media:/media:ro` auf den tatsächlichen Download-Ordner zeigen lassen, z. B. `/srv/downloads:/media:ro`.
+
+Einrichtung prüfen oder interaktiv im Container durchführen:
+
+```bash
+docker compose run --rm setup
+```
+
+Starten und prüfen:
+
+```bash
+docker compose pull
+docker compose up -d
+docker compose ps
+docker compose logs -f
+```
+
+Update auf eine neuere Version – Konfiguration, API-Key und das Volume mit State und Logs bleiben erhalten:
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+Image-Tags: `1.4.1` (exakt), `1.4` (Patch-Updates, Standard im Compose-File) und `latest` (neueste stabile Version). Prereleases erhalten nur ihren eigenen Tag. Für reproduzierbare Installationen den exakten Tag oder den Digest verwenden: `CROWDNFO_IMAGE=ghcr.io/m4tz3-op/crowdnfo-cli@sha256:…`.
+
+### Eigenes Image bauen
 
 ```bash
 # Image bauen
@@ -230,14 +275,16 @@ docker run -d --name crowdnfo-cli \
   crowdnfo-cli:local watch --config /config/config.json
 ```
 
-Alternativ mit Compose:
+Alternativ mit Compose aus dem Quellcode bauen (`docker-compose.build.yml`):
 
 ```bash
 cp config.docker.example.json config/config.json
 # config/api-key.txt mit dem echten Key anlegen und auf 0600 setzen
-docker compose up -d --build
-docker compose logs -f
+docker compose -f docker-compose.build.yml up -d --build
+docker compose -f docker-compose.build.yml logs -f
 ```
+
+Für den Serverbetrieb ohne Quellcode die Datei `docker-compose.yml` mit dem fertigen GHCR-Image verwenden (siehe oben).
 
 `config.docker.example.json` verwendet `/config/api-key.txt`, `/data/state.json`, `/data/status.json` und `/data/crowdnfo-cli.log`. Der API-Key wird **nicht** in das Image, Dockerfile oder Compose-File geschrieben; er kommt aus einer read-only gemounteten Datei oder aus `CROWDNFO_API_KEY`. Scan-Ordner werden nie beschrieben. Das benannte Volume `crowdnfo-data` erhält State, Status und Logs über Container-Neustarts hinweg.
 
@@ -257,6 +304,8 @@ Hinweise:
 - `docker compose down` entfernt das benannte Volume nicht; `docker compose down -v` löscht State und Logs und sollte nur bewusst verwendet werden.
 - Für MediaInfo ist das CLI im Image enthalten. Eigene MediaInfo-Pfade können in der Konfiguration gesetzt werden.
 - Sprache im Container: ohne Vorgabe gilt `language` aus der Konfiguration. `CROWDNFO_LANG=de`/`en` oder `--lang` im `command` überschreibt sie für den Lauf.
+- Schlägt `docker compose pull` mit `unauthorized` fehl, ist das GHCR-Paket noch nicht öffentlich. Sichtbarkeit in den GitHub-Paketeinstellungen auf „Public“ stellen; alternativ einmalig `docker login ghcr.io` mit einem Token, das `read:packages` darf.
+- Ein `docker compose up -d` zieht kein neues Image. Für Updates bewusst `docker compose pull` ausführen; es gibt keine automatischen Hintergrund-Updates.
 
 ## CLI
 
@@ -291,7 +340,7 @@ Befehle:
 
 Exit-Codes: `0` = Lauf ohne Fehler, `1` = fehlgeschlagene Uploads, ausstehende Wiederholungen (Backoff) bzw. nicht erreichbarer Scan-Ordner, `2` = Nutzungs-/Konfigurationsfehler, `3` = Authentifizierungsfehler (API-Key). Ein Lauf mit fehlgeschlagenen Uploads oder ausstehenden Wiederholungen meldet nie „OK“. `setup` endet bei Abbruch mit `0`, bei fehlenden Pflichtangaben im nicht-interaktiven Modus mit `2`; `dashboard` liefert bei Lesefehlern `1`, bei Konfigurationsfehlern `2`.
 
-`crowdnfo-cli version` zeigt die eingebettete Version sowie Commit und Build-Zeit der CI-Binaries, z. B. `crowdnfo-cli 1.4.0 (commit abc1234, built 2026-12-12T13:00:00Z)`.
+`crowdnfo-cli version` zeigt die eingebettete Version sowie Commit und Build-Zeit der CI-Binaries, z. B. `crowdnfo-cli 1.4.1 (commit abc1234, built 2026-12-12T13:00:00Z)`.
 
 `crowdnfo-cli state list` zeigt pro Release-Ordner die gespeicherten Artefakte (NFO, MediaInfo, FileList) mit Ergebnis, Zeitstempel und Fingerprint-Präfix, dazu offene Fehler mit nächstem Versuch und den Hash-Cache. `state list --json` liefert denselben Inhalt maschinenlesbar.
 
