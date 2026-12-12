@@ -298,6 +298,7 @@ Notes:
 - Container language: without an override, the config `language` is used. `CROWDNFO_LANG=de`/`en` or `--lang` in the command overrides it for that run.
 - If `docker compose pull` fails with `unauthorized`, the GHCR package is not public yet. Set its visibility to public in the GitHub package settings, or run `docker login ghcr.io` once with a token that has `read:packages`.
 - `docker compose up -d` never pulls a new image. Updates are explicit: run `docker compose pull`. There are no silent background updates.
+- While the watch container runs, it holds `<state_file>.lock` (`/data/state.json.lock` inside the container). A real `scan` in a second container then fails with `another instance is already running` – stop the watcher first. `scan --dry-run`, `dashboard` and `state list` need no lock and always work.
 
 ## CLI
 
@@ -604,7 +605,7 @@ No external Go dependencies are used. Docker tests use no real API key and perfo
 | `no API key configured` | Run setup as the service user: `sudo -u crowdnfo crowdnfo-cli setup --config /var/lib/crowdnfo-cli/config.json`, or point `api_key_file` to a file readable by `crowdnfo` |
 | Retry deferred | Failure backoff is active; wait, use `scan --force` or `state forget <folder>` |
 | `already submitted` | Treated as duplicate; no action required |
-| `another instance is already running` | Watch/scan already running; check `<state_file>.lock` |
+| `another instance is already running` | Watch/scan already running; check `<state_file>.lock`. In Docker: `docker compose stop`, then `docker compose run --rm crowdnfo-cli scan`, then `docker compose start`. `scan --dry-run`, `dashboard` and `state list` need no lock |
 | Setup requires interactive input | Setup without a terminal and missing/invalid config; run in a terminal or add required fields manually |
 | Dashboard shows `n/a` for skipped | No `status_file`/status report exists; state does not store skipped uploads |
 | Watcher heartbeat stale | Watch process stopped/hung or lock file from another run; check process state |

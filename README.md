@@ -331,6 +331,7 @@ Hinweise:
 - Sprache im Container: ohne Vorgabe gilt `language` aus der Konfiguration. `CROWDNFO_LANG=de`/`en` oder `--lang` im `command` überschreibt sie für den Lauf.
 - Schlägt `docker compose pull` mit `unauthorized` fehl, ist das GHCR-Paket noch nicht öffentlich. Sichtbarkeit in den GitHub-Paketeinstellungen auf „Public“ stellen; alternativ einmalig `docker login ghcr.io` mit einem Token, das `read:packages` darf.
 - Ein `docker compose up -d` zieht kein neues Image. Für Updates bewusst `docker compose pull` ausführen; es gibt keine automatischen Hintergrund-Updates.
+- Läuft der Watch-Container, hält er `<state_file>.lock` (im Container `/data/state.json.lock`). Ein echter `scan` in einem zweiten Container bricht dann mit `another instance is already running` ab – den Watch vorher kurz stoppen. `scan --dry-run`, `dashboard` und `state list` laufen ohne Lock und funktionieren jederzeit.
 
 ## CLI
 
@@ -834,7 +835,7 @@ Testabdeckung (Auszug): Config-Encoding (UTF-8/UTF-16/BOM), Namens-/NFO-Validier
 | `no API key configured` | Der Dienstbenutzer findet keinen Key: `sudo -u crowdnfo crowdnfo-cli setup --config /var/lib/crowdnfo-cli/config.json` ausführen oder `api_key_file` auf eine für `crowdnfo` lesbare Datei setzen |
 | `Wiederholung zurückgestellt` | Persistenter Fehler-Backoff aktiv; auf den genannten Zeitpunkt warten, `scan --force` oder `state forget <ordner>` nutzen |
 | `already submitted` | Wird als Duplikat gewertet; kein Eingriff nötig |
-| `another instance is already running` | Watch/Scan läuft bereits; Lockfile `<state_file>.lock` prüfen |
+| `another instance is already running` | Watch/Scan läuft bereits; Lockfile `<state_file>.lock` prüfen. Im Container: `docker compose stop`, dann `docker compose run --rm crowdnfo-cli scan`, danach `docker compose start`. `scan --dry-run`, `dashboard` und `state list` benötigen kein Lock |
 | `Setup benötigt eine interaktive Eingabe` | `setup` ohne Terminal und mit fehlender/ungültiger Konfiguration; im Terminal starten oder die genannten Pflichtfelder manuell ergänzen |
 | `dashboard`: überall `k. A.` bei Übersprungen | Kein `status_file` konfiguriert bzw. noch kein Statusbericht vorhanden; der State speichert übersprungene Uploads nicht |
 | `Watcher: Heartbeat veraltet` | Watch-Prozess beendet/hängt oder Lockfile eines anderen Laufs; Heartbeat älter als 5 Minuten, Prozessstatus prüfen |
