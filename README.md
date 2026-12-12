@@ -110,6 +110,8 @@ Alternativ mit GitHub CLI:
 gh release download v1.2.0 -R M4TZ3-op/CrowdNFO-cli --pattern '*linux_amd64*'
 ```
 
+Ist das Repository privat, liefert der direkte `curl`-Link ohne Anmeldung `404`. Dann auf dem Server `gh auth login` ausführen und `gh release download` verwenden oder die Datei im Browser über **Releases** herunterladen. Öffentliche Repositories können den `curl`-Link direkt nutzen.
+
 Für ARM-Server `linux_arm64` verwenden. Windows: das ZIP entpacken und `crowdnfo-cli.exe` starten. Die Einrichtung (`crowdnfo-cli setup`) und der API-Key erfolgen weiterhin lokal auf dem Zielsystem; der Key ist nicht im Binary enthalten.
 
 Falls der Release-Schritt mit fehlenden Rechten abbricht: Im Repository unter **Settings → Actions → General → Workflow permissions** „Read and write permissions“ erlauben. Der Workflow fordert bereits `contents: write` an.
