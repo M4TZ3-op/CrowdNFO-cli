@@ -284,6 +284,24 @@ ensure_config() {
 	fi
 }
 
+fix_config_permissions() {
+	local config="$1" key
+	[ -f "$config" ] || return 0
+	if ! chown "$SERVICE_USER:$SERVICE_USER" "$config" 2>/dev/null; then
+		warn "Eigentümer der Konfiguration $config konnte nicht auf $SERVICE_USER gesetzt werden."
+		return 0
+	fi
+	chmod 0600 "$config" 2>/dev/null || true
+	key=$(json_string "$(cat "$config")" api_key_file)
+	if [ -n "$key" ] && [ -f "$key" ]; then
+		if ! chown "$SERVICE_USER:$SERVICE_USER" "$key" 2>/dev/null; then
+			warn "Eigentümer der API-Key-Datei $key konnte nicht auf $SERVICE_USER gesetzt werden."
+			return 0
+		fi
+		chmod 0600 "$key" 2>/dev/null || true
+	fi
+}
+
 stage_binary() {
 	local source="$1" reported
 	[ -f "$source" ] || die "Binary im Release-Archiv fehlt: $source"
@@ -573,6 +591,7 @@ main() {
 	ensure_service_user
 	ensure_dirs
 	ensure_config "$STAGED_BIN"
+	fix_config_permissions "$ACTIVE_CONFIG"
 
 	if systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
 		SERVICE_WAS_ACTIVE=1

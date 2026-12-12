@@ -121,6 +121,7 @@ Bei einem öffentlichen Repository genügt der einfache `curl`-Befehl. Der Insta
 ### Konfiguration, API-Key und State
 
 - Eine vorhandene Konfiguration unter `/etc/crowdnfo-cli/config.json` wird **unverändert** verwendet.
+- Bei einer bestehenden Konfiguration müssen `state_file`, `status_file` und `log_file` auf Pfade zeigen, die der Benutzer `crowdnfo` beschreiben darf (empfohlen: `/var/lib/crowdnfo-cli`). Der Installer ändert diese Pfade nicht. Konfiguration und Key-Datei werden für den Dienst lesbar gemacht.
 - Neuinstallationen legen die Konfiguration unter `/var/lib/crowdnfo-cli/config.json` ab und verlinken sie nach `/etc/crowdnfo-cli/config.json`. API-Key-Datei, State und Logs liegen dann im service-eigenen `/var/lib/crowdnfo-cli`.
 - Vorhandene API-Key-Dateien, `state_file`, `status_file` und Logs werden weder überschrieben noch gelöscht.
 - Der Installer führt keine unbemerkten Hintergrund-Updates aus.
@@ -173,11 +174,11 @@ Der Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) ba
 
 ```bash
 # Version in cmd/crowdnfo-cli/main.go anpassen
-git tag v1.2.1
-git push origin v1.2.1
+git tag v1.2.2
+git push origin v1.2.2
 ```
 
-Tags mit `-` (z. B. `v1.2.1-rc1`) werden als Pre-Release markiert und vom Installer nicht als „latest“ gewählt. Der Release-Titel lautet `crowdnfo-cli v1.2.1`; die Assets enthalten dieselbe Versionsnummer.
+Tags mit `-` (z. B. `v1.2.2-rc1`) werden als Pre-Release markiert und vom Installer nicht als „latest“ gewählt. Der Release-Titel lautet `crowdnfo-cli v1.2.2`; die Assets enthalten dieselbe Versionsnummer.
 
 Falls der Release-Schritt mit fehlenden Rechten abbricht: Im Repository unter **Settings → Actions → General → Workflow permissions** „Read and write permissions“ erlauben. Der Workflow fordert bereits `contents: write` an.
 
@@ -211,7 +212,7 @@ Befehle:
 
 Exit-Codes: `0` = Lauf ohne Fehler, `1` = fehlgeschlagene Uploads, ausstehende Wiederholungen (Backoff) bzw. nicht erreichbarer Scan-Ordner, `2` = Nutzungs-/Konfigurationsfehler, `3` = Authentifizierungsfehler (API-Key). Ein Lauf mit fehlgeschlagenen Uploads oder ausstehenden Wiederholungen meldet nie „OK“. `setup` endet bei Abbruch mit `0`, bei fehlenden Pflichtangaben im nicht-interaktiven Modus mit `2`; `dashboard` liefert bei Lesefehlern `1`, bei Konfigurationsfehlern `2`.
 
-`crowdnfo-cli version` zeigt die eingebettete Version sowie Commit und Build-Zeit der CI-Binaries, z. B. `crowdnfo-cli 1.2.1 (commit abc1234, built 2026-12-12T13:00:00Z)`.
+`crowdnfo-cli version` zeigt die eingebettete Version sowie Commit und Build-Zeit der CI-Binaries, z. B. `crowdnfo-cli 1.2.2 (commit abc1234, built 2026-12-12T13:00:00Z)`.
 
 `crowdnfo-cli state list` zeigt pro Release-Ordner die gespeicherten Artefakte (NFO, MediaInfo, FileList) mit Ergebnis, Zeitstempel und Fingerprint-Präfix, dazu offene Fehler mit nächstem Versuch und den Hash-Cache. `state list --json` liefert denselben Inhalt maschinenlesbar.
 
