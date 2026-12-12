@@ -6,11 +6,10 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Optional: Dienst als vorhandenen, nicht privilegierten Benutzer ausführen.
-# Der Installer trägt User/Group automatisch ein. Ohne diese Zeilen läuft
-# der Dienst als root.
-# User=your-user
-# Group=your-group
+# Dedizierter, nicht privilegierter Dienstbenutzer. Der Installer ersetzt
+# User/Group bei Bedarf durch CROWDNFO_SERVICE_USER/CROWDNFO_SERVICE_GROUP.
+User=crowdnfo
+Group=crowdnfo
 WorkingDirectory=/var/lib/crowdnfo-cli
 EnvironmentFile=-/etc/crowdnfo-cli/crowdnfo-cli.env
 ExecStart=/usr/local/bin/crowdnfo-cli watch --config /etc/crowdnfo-cli/config.json

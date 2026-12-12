@@ -6,6 +6,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"crowdnfo-cli/internal/ui"
 )
 
 // WriteJSON writes the machine-readable dashboard representation.
@@ -15,49 +17,55 @@ func WriteJSON(writer io.Writer, overview Overview) error {
 	return encoder.Encode(overview)
 }
 
-// WriteText writes the complete human-readable overview.
+// WriteText writes the complete human-readable overview without colors.
 func WriteText(writer io.Writer, overview Overview) {
-	now := overview.GeneratedAt
-	fmt.Fprintf(writer, "CrowdNFO Dashboard · %s\n\n", formatTimestamp(now))
-	writeState(writer, overview)
-	writeLastRun(writer, overview)
-	fmt.Fprintln(writer)
-	writeArtifactTable(writer, overview)
-	fmt.Fprintln(writer)
-	WriteHistory(writer, overview)
-	fmt.Fprintln(writer)
-	WriteRetries(writer, overview)
-	fmt.Fprintln(writer)
-	writeWatcher(writer, overview)
+	WriteTextColored(writer, overview, false)
+}
+
+// WriteTextColored writes the complete human-readable overview.
+func WriteTextColored(writer io.Writer, overview Overview, color bool) {
+	p := ui.New(writer, color)
+	p.Heading("CrowdNFO Dashboard")
+	fmt.Fprintf(p.Out, "%s\n", p.Muted("Stand: "+formatTimestamp(overview.GeneratedAt)))
+	writeState(p, overview)
+	writeLastRun(p, overview)
+	p.Section("Uploads")
+	writeArtifactTable(p, overview)
+	p.Section("Zuletzt verarbeitete Releases:")
+	writeHistory(p, overview)
+	p.Section("Offene Wiederholungen")
+	writeRetries(p, overview)
+	p.Section("Watcher")
+	writeWatcher(p, overview)
 	if len(overview.Warnings) > 0 {
-		fmt.Fprintln(writer, "\nHinweise:")
+		p.Section("Hinweise")
 		for _, warning := range overview.Warnings {
-			fmt.Fprintf(writer, "  - %s\n", warning)
+			p.Bullet(warning)
 		}
 	}
 }
 
-func writeState(writer io.Writer, overview Overview) {
+func writeState(p *ui.Printer, overview Overview) {
 	if !overview.StateConfigured {
-		fmt.Fprintln(writer, "State: nicht konfiguriert; Upload-Statistiken sind nicht verfügbar.")
+		p.Warning("Kein State konfiguriert; Upload-Statistiken sind nicht verfügbar.")
 		return
 	}
-	line := fmt.Sprintf("State: %d Releases", overview.TotalReleases)
+	line := fmt.Sprintf("%d Releases", overview.TotalReleases)
 	if overview.LastActivity != nil {
 		line += fmt.Sprintf(" · letzte Aktivität: %s (%s)", formatTimestamp(*overview.LastActivity), relative(overview.GeneratedAt, *overview.LastActivity))
 	} else {
 		line += " · keine Aktivität gespeichert"
 	}
-	fmt.Fprintln(writer, line)
+	fmt.Fprintf(p.Out, "  State: %s\n", line)
 }
 
-func writeLastRun(writer io.Writer, overview Overview) {
+func writeLastRun(p *ui.Printer, overview Overview) {
 	run := overview.LastRun
 	if run == nil {
 		if overview.StatusConfigured {
-			fmt.Fprintln(writer, "Letzter Lauf: keine Daten (Statusbericht fehlt oder ist unlesbar, siehe Hinweise)")
+			p.Warning("Letzter Lauf: keine Daten (Statusbericht fehlt oder ist unlesbar, siehe Hinweise)")
 		} else {
-			fmt.Fprintln(writer, "Letzter Lauf: nicht verfügbar (status_file ist nicht konfiguriert)")
+			fmt.Fprintln(p.Out, p.Muted("Letzter Lauf: nicht verfügbar (status_file ist nicht konfiguriert)"))
 		}
 		return
 	}
@@ -65,52 +73,61 @@ func writeLastRun(writer io.Writer, overview Overview) {
 	if run.DryRun {
 		dryRun = " · Dry-Run"
 	}
-	fmt.Fprintf(writer, "Letzter Lauf: %s (%s, %s%s) · gefunden %d · gültig %d · hochgeladen %d · Duplikate %d · abgelehnt %d · übersprungen %d · fehlgeschlagen %d · offene Retries %d\n",
-		formatTimestamp(run.GeneratedAt), run.Mode, run.Result, dryRun,
-		run.FoundNFOs, run.ValidReleases, run.Uploaded, run.Duplicates,
-		run.Rejected, run.Skipped, run.Failed, run.PendingRetries)
+	p.Label("Letzter Lauf:", fmt.Sprintf("%s (%s, %s%s)",
+		formatTimestamp(run.GeneratedAt), run.Mode, p.Status(run.Result), dryRun))
+	p.Label("Gefunden", fmt.Sprintf("%d NFO-Dateien, %d gültige Releases", run.FoundNFOs, run.ValidReleases))
+	p.Label("Ergebnis", fmt.Sprintf("hochgeladen %d · Duplikate %d · abgelehnt %d · übersprungen %d · fehlgeschlagen %d · offene Retries %d",
+		run.Uploaded, run.Duplicates, run.Rejected, run.Skipped, run.Failed, run.PendingRetries))
 	if run.SkippedNFOs > 0 {
-		fmt.Fprintf(writer, "  Übersprungene NFO-Dateien im letzten Lauf: %d\n", run.SkippedNFOs)
+		p.Bullet(fmt.Sprintf("Übersprungene NFO-Dateien im letzten Lauf: %d", run.SkippedNFOs))
 	}
 }
 
-func writeArtifactTable(writer io.Writer, overview Overview) {
-	fmt.Fprintln(writer, "Uploads (aktueller State pro Release und Upload-Art, keine kumulierte Historie):")
+func writeArtifactTable(p *ui.Printer, overview Overview) {
 	if !overview.StateConfigured {
-		fmt.Fprintln(writer, "  keine State-Daten konfiguriert")
+		p.Muted("keine State-Daten konfiguriert")
 		return
 	}
-	fmt.Fprintf(writer, "  %-10s %11s %10s %9s %14s %8s %13s %20s\n",
-		"Art", "Hochgeladen", "Duplikate", "Abgelehnt", "Fehlgeschlagen", "Versuche", "Übersprungen*", "Nächster Retry")
+	headers := []string{"Art", "Hochgeladen", "Duplikate", "Abgelehnt", "Fehlgeschlagen", "Versuche", "Übersprungen*", "Nächster Retry"}
+	rows := make([][]string, 0, len(overview.Artifacts)+1)
 	for _, artifact := range overview.Artifacts {
-		fmt.Fprintf(writer, "  %-10s %11d %10d %9d %14d %8d %13s %20s\n",
-			artifact.Name, artifact.Uploaded, artifact.Duplicates, artifact.Rejected,
-			artifact.Failed, artifact.Attempts, skippedCell(artifact.Skipped), retryCell(artifact.NextRetry))
+		rows = append(rows, []string{
+			artifact.Name,
+			fmt.Sprintf("%d", artifact.Uploaded),
+			fmt.Sprintf("%d", artifact.Duplicates),
+			fmt.Sprintf("%d", artifact.Rejected),
+			fmt.Sprintf("%d", artifact.Failed),
+			fmt.Sprintf("%d", artifact.Attempts),
+			skippedCell(artifact.Skipped),
+			retryCell(artifact.NextRetry),
+		})
 	}
-	fmt.Fprintf(writer, "  %-10s %11d %10d %9d %14d %8d %13s %20s\n",
-		overview.Totals.Name, overview.Totals.Uploaded, overview.Totals.Duplicates, overview.Totals.Rejected,
-		overview.Totals.Failed, overview.Totals.Attempts, skippedCell(overview.Totals.Skipped), retryCell(overview.Totals.NextRetry))
-	fmt.Fprintln(writer, "  * Übersprungen stammt aus dem letzten gespeicherten Statusbericht; der State speichert diesen Zustand nicht. k. A. = keine Daten.")
-	fmt.Fprintln(writer, "  Fehlgeschlagen/Versuche zählen nur offene Wiederholungen, nicht die gesamte Historie.")
+	rows = append(rows, []string{
+		overview.Totals.Name,
+		fmt.Sprintf("%d", overview.Totals.Uploaded),
+		fmt.Sprintf("%d", overview.Totals.Duplicates),
+		fmt.Sprintf("%d", overview.Totals.Rejected),
+		fmt.Sprintf("%d", overview.Totals.Failed),
+		fmt.Sprintf("%d", overview.Totals.Attempts),
+		skippedCell(overview.Totals.Skipped),
+		retryCell(overview.Totals.NextRetry),
+	})
+	p.Table(headers, rows, []bool{false, true, true, true, true, true, true, false})
+	p.Muted("* Übersprungen stammt aus dem letzten Statusbericht; der State speichert diesen Zustand nicht. k. A. = keine Daten.")
+	p.Muted("Fehlgeschlagen/Versuche zählen nur offene Wiederholungen, nicht die gesamte Historie.")
 }
 
 // WriteHistory writes the recently processed releases.
 func WriteHistory(writer io.Writer, overview Overview) {
-	fmt.Fprintln(writer, "Zuletzt verarbeitete Releases:")
+	writeHistory(ui.New(writer, false), overview)
+}
+
+func writeHistory(p *ui.Printer, overview Overview) {
 	if len(overview.Recent) == 0 {
-		fmt.Fprintln(writer, "  keine Einträge")
+		fmt.Fprintln(p.Out, p.Muted("keine Einträge"))
 		return
 	}
-	nameWidth := len("Release")
-	for _, release := range overview.Recent {
-		if length := len([]rune(release.Name)); length > nameWidth {
-			nameWidth = length
-		}
-	}
-	if nameWidth > 48 {
-		nameWidth = 48
-	}
-	fmt.Fprintf(writer, "  %-*s  %-19s  %s\n", nameWidth, "Release", "Zuletzt", "Status")
+	rows := make([][]string, 0, len(overview.Recent))
 	for _, release := range overview.Recent {
 		statuses := make([]string, 0, len(release.Artifacts))
 		for _, artifact := range release.Artifacts {
@@ -124,12 +141,17 @@ func WriteHistory(writer io.Writer, overview Overview) {
 		if status == "" {
 			status = "offen"
 		}
-		fmt.Fprintf(writer, "  %-*s  %-19s  %s\n", nameWidth, clip(release.Name, nameWidth), formatTimestamp(release.LastActivity), status)
+		rows = append(rows, []string{clip(release.Name, 48), formatTimestamp(release.LastActivity), status})
 	}
+	p.Table([]string{"Release", "Zuletzt", "Status"}, rows, []bool{false, false, false})
 }
 
 // WriteRetries writes the open retries and their next attempt time.
 func WriteRetries(writer io.Writer, overview Overview) {
+	writeRetries(ui.New(writer, false), overview)
+}
+
+func writeRetries(p *ui.Printer, overview Overview) {
 	line := fmt.Sprintf("Offene Wiederholungen: %d", overview.OpenRetryCount)
 	if overview.NextRetry != nil {
 		line += fmt.Sprintf(" · nächster Versuch: %s (%s)", formatTimestamp(*overview.NextRetry), relative(overview.GeneratedAt, *overview.NextRetry))
@@ -137,35 +159,41 @@ func WriteRetries(writer io.Writer, overview Overview) {
 	if overview.OpenRetryCount > len(overview.OpenRetries) {
 		line += fmt.Sprintf(" · zeige %d von %d", len(overview.OpenRetries), overview.OpenRetryCount)
 	}
-	fmt.Fprintln(writer, line)
-	if len(overview.OpenRetries) == 0 {
+	if overview.OpenRetryCount == 0 {
+		p.Success(line)
 		return
 	}
+	p.Warning(line)
 	for _, retry := range overview.OpenRetries {
-		fmt.Fprintf(writer, "  - %s · %s · Versuche: %d · nächster Versuch: %s (%s)\n",
-			retry.Release, retry.Artifact, retry.Attempts, formatTimestamp(retry.NextAttempt), relative(overview.GeneratedAt, retry.NextAttempt))
+		fmt.Fprintf(p.Out, "  %s %s · %s · Versuche: %d · nächster Versuch: %s (%s)\n",
+			p.Red("!"), retry.Release, retry.Artifact, retry.Attempts,
+			formatTimestamp(retry.NextAttempt), relative(overview.GeneratedAt, retry.NextAttempt))
 		if retry.LastError != "" {
-			fmt.Fprintf(writer, "    Fehler: %s\n", retry.LastError)
+			fmt.Fprintf(p.Out, "    %s\n", p.Muted("Fehler: "+retry.LastError))
 		}
 	}
 }
 
-func writeWatcher(writer io.Writer, overview Overview) {
+func writeWatcher(p *ui.Printer, overview Overview) {
 	watcher := overview.Watcher
 	if watcher == nil {
 		if overview.StateConfigured {
-			fmt.Fprintln(writer, "Watcher: kein aktiver Watcher (keine Lock-Datei)")
+			fmt.Fprintln(p.Out, p.Muted("kein aktiver Watcher (keine Lock-Datei)"))
 		} else {
-			fmt.Fprintln(writer, "Watcher: nicht verfügbar (kein State-Pfad konfiguriert)")
+			fmt.Fprintln(p.Out, p.Muted("nicht verfügbar (kein State-Pfad konfiguriert)"))
 		}
 		return
 	}
 	state := "aktiv"
-	if !watcher.Active {
+	if watcher.Active {
+		p.Label("Status", p.Status("active"))
+	} else {
 		state = "Heartbeat veraltet – möglicherweise beendet oder blockiert"
+		p.Label("Status", p.Yellow(state))
 	}
-	fmt.Fprintf(writer, "Watcher: %s (PID %d, gestartet %s, letzter Heartbeat %s (%s))\n",
-		state, watcher.PID, formatTimestamp(watcher.StartedAt), formatTimestamp(watcher.Heartbeat), relative(overview.GeneratedAt, watcher.Heartbeat))
+	p.Label("PID", fmt.Sprintf("%d", watcher.PID))
+	p.Label("Gestartet", formatTimestamp(watcher.StartedAt))
+	p.Label("Letzter Heartbeat", fmt.Sprintf("%s (%s)", formatTimestamp(watcher.Heartbeat), relative(overview.GeneratedAt, watcher.Heartbeat)))
 }
 
 func skippedCell(value *int) string {

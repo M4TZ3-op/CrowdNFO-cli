@@ -13,6 +13,7 @@ type CommandOptions struct {
 	In          io.Reader
 	JSON        bool
 	Interactive bool
+	Color       bool
 }
 
 // Run builds the overview and writes either JSON, a single text overview, or
@@ -27,11 +28,11 @@ func Run(opts CommandOptions) error {
 		return WriteJSON(opts.Out, overview)
 	}
 	if !opts.Interactive {
-		WriteText(opts.Out, overview)
+		WriteTextColored(opts.Out, overview, opts.Color)
 		return nil
 	}
 
-	WriteText(opts.Out, overview)
+	WriteTextColored(opts.Out, overview, opts.Color)
 	reader := bufio.NewReader(opts.In)
 	for {
 		fmt.Fprint(opts.Out, "\nMenü: [1] Übersicht  [2] Upload-Historie  [3] Offene Fehler  [4] Aktualisieren  [5] Beenden\nAuswahl [1]: ")
@@ -42,7 +43,7 @@ func Run(opts CommandOptions) error {
 		}
 		switch strings.ToLower(strings.TrimSpace(line)) {
 		case "", "1":
-			WriteText(opts.Out, overview)
+			WriteTextColored(opts.Out, overview, opts.Color)
 		case "2":
 			fmt.Fprintln(opts.Out)
 			WriteHistory(opts.Out, overview)
@@ -57,7 +58,7 @@ func Run(opts CommandOptions) error {
 			}
 			overview = refreshed
 			fmt.Fprintln(opts.Out)
-			WriteText(opts.Out, overview)
+			WriteTextColored(opts.Out, overview, opts.Color)
 		case "5", "q", "quit", "exit", "z", "zurück", "zurueck", "back":
 			return nil
 		default:

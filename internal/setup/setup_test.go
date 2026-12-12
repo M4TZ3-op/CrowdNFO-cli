@@ -40,11 +40,41 @@ func fixedSecret(value string) func() (string, error) {
 	return func() (string, error) { return value, nil }
 }
 
+type setupAnswers struct {
+	apiURL   string
+	folders  string
+	nfo      string
+	media    string
+	fileList string
+	category string
+	mediaBin string
+	hash     string
+	advanced string
+	test     string
+	save     string
+}
+
+func defaultAnswers(folder string) setupAnswers {
+	return setupAnswers{
+		folders:  folder,
+		hash:     "n",
+		advanced: "n",
+		test:     "n",
+	}
+}
+
+func (a setupAnswers) input() string {
+	return strings.Join([]string{
+		a.apiURL, a.folders, a.nfo, a.media, a.fileList, a.category, a.mediaBin,
+		a.hash, a.advanced, a.test, a.save,
+	}, "\n") + "\n"
+}
+
 func TestSetupCreatesConfigAndKeyFile(t *testing.T) {
 	t.Setenv("CROWDNFO_API_KEY", "")
 	root := t.TempDir()
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	input := "\n" + root + "\n\n\n\nn\nn\n2\n\nn\n\n"
+	input := defaultAnswers(root).input()
 	secret := "super-secret-key"
 
 	out := runInteractive(t, configPath, input, fixedSecret(secret), nil)
@@ -74,6 +104,16 @@ func TestSetupCreatesConfigAndKeyFile(t *testing.T) {
 	if cfg.APIKeyFile == "" {
 		t.Fatal("api_key_file is empty")
 	}
+	for name, path := range map[string]string{
+		"state_file":   cfg.StateFile,
+		"status_file":  cfg.StatusFile,
+		"log_file":     cfg.LogFile,
+		"api_key_file": cfg.APIKeyFile,
+	} {
+		if path != "" && !filepath.IsAbs(path) {
+			t.Errorf("%s = %q, want an absolute path", name, path)
+		}
+	}
 	keyData, err := os.ReadFile(cfg.APIKeyFile)
 	if err != nil {
 		t.Fatal(err)
@@ -99,22 +139,21 @@ func TestSetupCreatesConfigAndKeyFile(t *testing.T) {
 	}
 }
 
-func TestSetupUsesEnvironmentKey(t *testing.T) {
+func TestSetupStoresEnvironmentKeyInFile(t *testing.T) {
 	t.Setenv("CROWDNFO_API_KEY", "env-secret")
 	root := t.TempDir()
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	input := "\n" + root + "\n\n\n\nn\nn\n1\nn\n\n"
 	secretCalls := 0
 
-	out := runInteractive(t, configPath, input, func() (string, error) {
+	out := runInteractive(t, configPath, defaultAnswers(root).input(), func() (string, error) {
 		secretCalls++
-		return "unused-secret", nil
+		return "", nil
 	}, nil)
 	if out.err != nil {
 		t.Fatalf("Run() error = %v\n%s", out.err, out.output)
 	}
-	if secretCalls != 0 {
-		t.Errorf("secret reader was called %d times in env mode", secretCalls)
+	if secretCalls != 1 {
+		t.Errorf("secret reader was called %d times, want one optional prompt", secretCalls)
 	}
 	if strings.Contains(out.output, "env-secret") {
 		t.Error("setup output contains the environment key")
@@ -123,11 +162,15 @@ func TestSetupUsesEnvironmentKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.APIKey != "" || cfg.APIKeyFile != "" {
-		t.Errorf("config contains a stored key: api_key=%q api_key_file=%q", cfg.APIKey, cfg.APIKeyFile)
+	if cfg.APIKey != "" || cfg.APIKeyFile == "" {
+		t.Errorf("config key storage: api_key=%q api_key_file=%q", cfg.APIKey, cfg.APIKeyFile)
 	}
-	if cfg.APIKeyEnv != "CROWDNFO_API_KEY" {
-		t.Errorf("APIKeyEnv = %q", cfg.APIKeyEnv)
+	keyData, err := os.ReadFile(cfg.APIKeyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(keyData) != "env-secret" {
+		t.Error("environment key was not migrated to the key file")
 	}
 }
 
@@ -152,8 +195,12 @@ func TestSetupAbortsWithoutOverwriting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	input := "\n\n\n\n\nn\nn\n\nn\nn\n"
-	out := runInteractive(t, configPath, input, fixedSecret("unused"), nil)
+	input := func() string {
+		a := defaultAnswers("")
+		a.save = "n"
+		return a.input()
+	}()
+	out := runInteractive(t, configPath, input, fixedSecret(""), nil)
 	if out.err != nil {
 		t.Fatalf("Run() error = %v\n%s", out.err, out.output)
 	}
@@ -177,7 +224,9 @@ func TestSetupRepromptsOnInvalidFolder(t *testing.T) {
 	root := t.TempDir()
 	missing := filepath.Join(t.TempDir(), "does-not-exist")
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	input := "\n" + missing + "\n" + root + "\n\n\n\nn\nn\n2\n\nn\n\n"
+	a := defaultAnswers(root)
+	a.folders = missing + "\n" + root
+	input := a.input()
 
 	out := runInteractive(t, configPath, input, fixedSecret("secret"), nil)
 	if out.err != nil {
@@ -208,8 +257,9 @@ func TestSetupMigratesInlineKey(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	input := "\n\n\n\n\nn\nn\n2\n\nj\nn\nj\n"
-	out := runInteractive(t, configPath, input, fixedSecret("unused"), nil)
+	a := defaultAnswers("")
+	a.save = "j"
+	out := runInteractive(t, configPath, a.input(), fixedSecret(""), nil)
 	if out.err != nil {
 		t.Fatalf("Run() error = %v\n%s", out.err, out.output)
 	}
@@ -249,7 +299,10 @@ func TestSetupTestsConnectionWithoutUpload(t *testing.T) {
 	t.Setenv("CROWDNFO_API_KEY", "env-secret")
 	root := t.TempDir()
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	input := "https://example.test/api/releases\n" + root + "\n\n\n\nn\nn\n1\nj\n\n"
+	a := defaultAnswers(root)
+	a.apiURL = "https://example.test/api/releases"
+	a.test = "j"
+	input := a.input()
 	var testedURL string
 	conn := func(ctx context.Context, baseURL string) error {
 		testedURL = baseURL
@@ -455,23 +508,6 @@ func TestParseSize(t *testing.T) {
 	}
 }
 
-func TestParseUploads(t *testing.T) {
-	nfo, media, list, err := parseUploads("nfo,mediainfo,filelist")
-	if err != nil || !nfo || !media || !list {
-		t.Fatalf("parseUploads() = %v %v %v %v", nfo, media, list, err)
-	}
-	nfo, media, list, err = parseUploads("alle")
-	if err != nil || !nfo || !media || !list {
-		t.Fatalf("parseUploads(alle) = %v %v %v %v", nfo, media, list, err)
-	}
-	if _, _, _, err := parseUploads("nfo,bogus"); err == nil {
-		t.Error("parseUploads accepted an unknown type")
-	}
-	if _, _, _, err := parseUploads(""); err == nil {
-		t.Error("parseUploads accepted an empty value")
-	}
-}
-
 func TestValidateFolderListRejectsFile(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "file.txt")
@@ -498,64 +534,40 @@ func TestFormatSize(t *testing.T) {
 	}
 }
 
-func TestSetupDoesNotStoreInlineKeyWhenEnvChosen(t *testing.T) {
-	t.Setenv("CROWDNFO_API_KEY", "env-secret")
-	root := t.TempDir()
-	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.Defaults()
-	cfg.ScanFolders = []string{root}
-	cfg.APIKey = "inline-secret"
-	cfg.StateFile = filepath.Join(t.TempDir(), "state.json")
-	cfg.LogFile = ""
-	if err := config.Save(configPath, cfg); err != nil {
-		t.Fatal(err)
-	}
-	input := "\n\n\n\n\nn\nn\n1\nn\nj\n"
-	out := runInteractive(t, configPath, input, fixedSecret("unused"), nil)
-	if out.err != nil {
-		t.Fatalf("Run() error = %v\n%s", out.err, out.output)
-	}
-	saved, err := config.Load(configPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved.APIKey != "" {
-		t.Error("inline key was not removed")
-	}
-	if strings.Contains(out.output, "inline-secret") || strings.Contains(out.output, "env-secret") {
-		t.Error("setup output contains a key")
-	}
-}
-
 func TestSetupWritesKeyFileOnlyAfterConfirmation(t *testing.T) {
 	t.Setenv("CROWDNFO_API_KEY", "")
 	root := t.TempDir()
-	configPath := filepath.Join(t.TempDir(), "config.json")
-	keyPath := filepath.Join(t.TempDir(), "new-key.txt")
-	input := "\n" + root + "\n\n\n\nn\nn\n2\n" + keyPath + "\nn\n\n"
-	out := runInteractive(t, configPath, input, fixedSecret("secret"), nil)
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.json")
+	out := runInteractive(t, configPath, defaultAnswers(root).input(), fixedSecret("secret"), nil)
 	if out.err != nil {
 		t.Fatalf("Run() error = %v\n%s", out.err, out.output)
 	}
 	if !out.result.Saved {
 		t.Fatalf("result = %+v", out.result)
 	}
-	if _, err := os.Stat(keyPath); err != nil {
+	keyPath := filepath.Join(configDir, "api-key.txt")
+	info, err := os.Stat(keyPath)
+	if err != nil {
 		t.Fatalf("key file was not written: %v", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		t.Errorf("key file mode = %04o, want no group/other access", info.Mode().Perm())
 	}
 
 	// Same flow but abort at the final save prompt: the key file must not be created.
-	keyPath2 := filepath.Join(t.TempDir(), "aborted-key.txt")
-	configPath2 := filepath.Join(t.TempDir(), "config2.json")
-	input2 := "\n" + root + "\n\n\n\nn\nn\n2\n" + keyPath2 + "\nn\nn\n"
-	out2 := runInteractive(t, configPath2, input2, fixedSecret("secret"), nil)
+	configDir2 := t.TempDir()
+	configPath2 := filepath.Join(configDir2, "config2.json")
+	a := defaultAnswers(root)
+	a.save = "n"
+	out2 := runInteractive(t, configPath2, a.input(), fixedSecret("secret"), nil)
 	if out2.err != nil {
 		t.Fatalf("Run() error = %v\n%s", out2.err, out2.output)
 	}
 	if !out2.result.Canceled {
 		t.Fatalf("result = %+v, want canceled", out2.result)
 	}
-	if _, err := os.Stat(keyPath2); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(configDir2, "api-key.txt")); !os.IsNotExist(err) {
 		t.Error("key file was created despite canceling")
 	}
 }
@@ -565,16 +577,15 @@ func TestSetupSummaryDoesNotExposeKey(t *testing.T) {
 	root := t.TempDir()
 	configPath := filepath.Join(t.TempDir(), "config.json")
 	secret := "very-secret-value"
-	input := "\n" + root + "\n\n\n\nn\nn\n2\n\nn\n\n"
-	out := runInteractive(t, configPath, input, fixedSecret(secret), nil)
+	out := runInteractive(t, configPath, defaultAnswers(root).input(), fixedSecret(secret), nil)
 	if out.err != nil {
 		t.Fatal(out.err)
 	}
 	if strings.Contains(out.output, secret) {
 		t.Fatal("summary contains the key")
 	}
-	if !strings.Contains(out.output, "API-Key: Key-Datei") {
-		t.Errorf("summary does not show the key source: %s", out.output)
+	if !strings.Contains(out.output, "api-key.txt") {
+		t.Errorf("summary does not show the key file: %s", out.output)
 	}
 }
 
@@ -583,8 +594,9 @@ func TestSetupOutputUsesNoSecretInErrors(t *testing.T) {
 	root := t.TempDir()
 	configPath := filepath.Join(t.TempDir(), "config.json")
 	secret := "secret-in-error"
-	input := "\n" + root + "\n\n\n\nn\nn\n2\n\nj\n\n"
-	out := runInteractive(t, configPath, input, fixedSecret(secret), func(context.Context, string) error {
+	a := defaultAnswers(root)
+	a.test = "j"
+	out := runInteractive(t, configPath, a.input(), fixedSecret(secret), func(context.Context, string) error {
 		return fmt.Errorf("connection failed")
 	})
 	if out.err != nil {

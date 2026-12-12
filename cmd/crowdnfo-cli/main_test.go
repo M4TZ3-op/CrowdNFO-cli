@@ -39,13 +39,43 @@ func createCLIRelease(t *testing.T, root, name string) {
 	}
 }
 
-func TestRunWithoutArgumentsPrintsUsage(t *testing.T) {
+func TestRunWithoutArgumentsPrintsWelcome(t *testing.T) {
+	t.Setenv("CROWDNFO_NO_INTERACTIVE", "1")
 	var stdout, stderr bytes.Buffer
-	if code := run(nil, &stdout, &stderr); code != 2 {
-		t.Errorf("exit code = %d, want 2", code)
+	if code := run(nil, &stdout, &stderr); code != 0 {
+		t.Errorf("exit code = %d, want 0", code)
 	}
-	if !strings.Contains(stderr.String(), "crowdnfo-cli <Befehl>") {
-		t.Errorf("usage missing: %q", stderr.String())
+	if !strings.Contains(stdout.String(), "Willkommen") || !strings.Contains(stdout.String(), "crowdnfo-cli setup") {
+		t.Errorf("welcome/setup hint missing: stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+}
+
+func TestRunStartShowsOverviewAndActions(t *testing.T) {
+	root := t.TempDir()
+	configPath := writeCLIConfig(t, map[string]any{
+		"scan_folders": []string{root},
+		"state_file":   filepath.Join(t.TempDir(), "state.json"),
+		"log_file":     "",
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runStart([]string{"--config", configPath}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
+	}
+	for _, want := range []string{"CrowdNFO Dashboard", "Verfügbare Befehle", "scan --dry-run", "API-Key fehlt"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("start output missing %q: %s", want, stdout.String())
+		}
+	}
+}
+
+func TestRunScanMissingConfigShowsSetupHint(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "missing.json")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"scan", "--config", configPath, "--dry-run"}, &stdout, &stderr); code != exitUsage {
+		t.Errorf("exit code = %d, want %d", code, exitUsage)
+	}
+	if !strings.Contains(stderr.String(), "Einrichtung fehlt") || !strings.Contains(stderr.String(), "crowdnfo-cli setup") {
+		t.Errorf("setup hint missing: %s", stderr.String())
 	}
 }
 

@@ -11,29 +11,37 @@ CLI-Tool, das Release-NFOs in konfigurierten Ordnern findet und NFO, MediaInfo u
 
 ## Schnellstart
 
-Für einen Linux-Server ohne Go/Compiler: siehe [Installation mit fertigen Binaries](#installation-mit-fertigen-binaries). Die folgenden Schritte bauen aus dem Quellcode und sind für Entwicklung bzw. manuelle Installation gedacht.
+Auf einem Linux-Server ist kein Go und kein Compiler nötig. Fertige Binaries gibt es unter **https://github.com/M4TZ3-op/CrowdNFO-cli/releases**; der Installer lädt die neueste stabile Version, prüft die SHA-256-Summe und richtet den Hintergrunddienst ein:
 
 ```bash
-# bauen (Go 1.22 oder neuer)
-go build -o crowdnfo-cli ./cmd/crowdnfo-cli
-
-# Interaktive Ersteinrichtung: API-URL, Scan-Ordner, Upload-Arten und API-Key
-./crowdnfo-cli setup
-# oder mit explizitem Konfigurationspfad:
-# ./crowdnfo-cli setup --config /etc/crowdnfo-cli/config.json
-
-# Erst dry-run, dann echter Lauf
-./crowdnfo-cli scan --dry-run
-./crowdnfo-cli scan
-
-# Dauerbetrieb
-./crowdnfo-cli watch --interval 60s
-
-# Übersicht über Uploads, letzte Releases und offene Wiederholungen
-./crowdnfo-cli dashboard
+curl -fsSL https://raw.githubusercontent.com/M4TZ3-op/CrowdNFO-cli/main/install.sh | sudo bash
 ```
 
-`setup` schreibt den API-Key standardmäßig in eine separate Key-Datei mit Modus `0600` (oder nutzt eine Umgebungsvariable) und zeigt ihn nie im Terminal an. Eine bestehende Konfiguration wird erst nach Bestätigung überschrieben.
+Beim ersten Start führt der Installer durch die Einrichtung. Danach stehen diese Befehle bereit:
+
+```bash
+# Startseite mit Status, Upload-Statistiken und verfügbaren Befehlen
+crowdnfo-cli
+
+# Einrichtung erneut öffnen oder Einstellungen ändern
+sudo -u crowdnfo crowdnfo-cli setup --config /var/lib/crowdnfo-cli/config.json
+
+# Erst dry-run, dann echter Lauf
+sudo -u crowdnfo crowdnfo-cli scan --config /var/lib/crowdnfo-cli/config.json --dry-run
+sudo -u crowdnfo crowdnfo-cli scan --config /var/lib/crowdnfo-cli/config.json
+
+# Übersicht und Dienststatus
+sudo -u crowdnfo crowdnfo-cli dashboard --config /var/lib/crowdnfo-cli/config.json
+sudo systemctl status crowdnfo-cli
+sudo journalctl -u crowdnfo-cli -f
+```
+
+`setup` schreibt den API-Key in eine separate Key-Datei mit Modus `0600` und zeigt ihn nie im Terminal an. Eine bestehende Konfiguration wird erst nach Bestätigung überschrieben. Der Installer ist für Linux mit systemd gedacht; für Entwicklung und manuelle Tests kann weiterhin aus dem Quellcode gebaut werden:
+
+```bash
+go build -o crowdnfo-cli ./cmd/crowdnfo-cli
+./crowdnfo-cli setup
+```
 
 Manuelle Einrichtung bleibt möglich:
 
@@ -46,18 +54,20 @@ sudo editor /etc/crowdnfo-cli/config.json   # scan_folders anpassen
 export CROWDNFO_API_KEY='dein-key'
 ```
 
-Beispielausgabe:
+Beispielausgabe eines Laufs:
 
 ```
 Release: Movie.Name.2024.1080p.BluRay.x264-GRP
-  NFO       erfolgreich  status=Pending, fileId=8a3f…, releaseId=4711
-  MediaInfo erfolgreich  status=Pending, fileId=91c2…
-  FileList  dupliziert   already submitted
-  Hinweis   Kategorie: Movies
 
-Gefunden: 1 NFO-Datei(en), gültige Releases: 1
-Hochgeladen: 2  Dupliziert: 1  Abgelehnt: 0  Übersprungen: 0  Fehlgeschlagen: 0
-Ergebnis: OK
+  Upload     Status         Detail
+  NFO        erfolgreich    status=Pending, fileId=8a3f…, releaseId=4711
+  MediaInfo  erfolgreich    status=Pending, fileId=91c2…
+  FileList   dupliziert     already submitted
+
+Zusammenfassung
+  Gefunden:   1 NFO-Datei(en), 1 gültige Releases
+  Ergebnis:   hochgeladen 2 · dupliziert 1 · abgelehnt 0 · übersprungen 0 · fehlgeschlagen 0
+✓ Ergebnis: OK
 ```
 
 ## Voraussetzungen
@@ -93,15 +103,15 @@ Jedes Release enthält versionierte Archive, `SHA256SUMS` und `install.sh`. Die 
 curl -fsSL https://raw.githubusercontent.com/M4TZ3-op/CrowdNFO-cli/main/install.sh | sudo bash
 ```
 
-Das Skript erkennt Linux und `amd64`/`arm64`, lädt die neueste **stabile** Version (keine Pre-Releases), prüft die SHA-256-Prüfsumme und bricht bei Abweichungen ab. Für die Ersteinrichtung wird ein Terminal benötigt; ohne TTY bricht der Installer mit einem Hinweis ab. Danach:
+Das Skript erkennt die Linux-Distribution und `amd64`/`arm64`, lädt die neueste **stabile** Version (keine Pre-Releases), prüft die SHA-256-Prüfsumme und bricht bei Abweichungen ab. Für die Ersteinrichtung wird ein Terminal benötigt; ohne TTY bricht der Installer mit einem Hinweis ab. Danach:
 
 - installiert es das Binary nach `/usr/local/bin/crowdnfo-cli`,
-- verwendet als Dienstbenutzer standardmäßig den Benutzer, der `sudo` aufgerufen hat (`SUDO_USER`); mit `CROWDNFO_SERVICE_USER` kann ein vorhandener Benutzer gewählt werden,
-- startet bei fehlender Konfiguration den vorhandenen Einrichtungsassistenten,
+- legt bei Bedarf den dedizierten, nicht privilegierten Systembenutzer `crowdnfo` mit der Gruppe `crowdnfo` an,
+- startet bei fehlender Konfiguration den vorhandenen Einrichtungsassistenten als diesen Benutzer,
 - richtet den systemd-Dienst `crowdnfo-cli` für `watch` ein und startet ihn,
-- zeigt Version, Dienstbenutzer, Dienststatus, letzte Logs und die wichtigsten Befehle.
+- zeigt Distribution, alte und neue Version, Dienstbenutzer, Dienststatus, letzte Logs und die wichtigsten Befehle.
 
-Es wird **kein zusätzlicher Systembenutzer** angelegt. Der Dienst läuft mit den Rechten des gewählten Benutzers; dieser muss die Scan-Ordner lesen und die State-/Logpfade beschreiben können.
+Mit `CROWDNFO_SERVICE_USER` kann stattdessen ein **vorhandener** Benutzer gewählt werden; dieser wird nicht angelegt. Der Dienst läuft nie unbeabsichtigt als root. Der Benutzer muss die Scan-Ordner lesen und die State-/Logpfade beschreiben können. Der Installer ändert keine Rechte an den Scan-Ordnern, sondern erklärt bei fehlendem Zugriff, wie man sie gezielt freigibt.
 
 Das Repository ist derzeit privat. Deshalb funktioniert die Raw-URL nur nach Anmeldung. Für die Ein-Befehl-Variante mit GitHub CLI:
 
@@ -125,6 +135,7 @@ Bei einem öffentlichen Repository genügt der einfache `curl`-Befehl. Der Insta
 - Eine vorhandene Konfiguration unter `/etc/crowdnfo-cli/config.json` wird **unverändert** verwendet.
 - Bei einer bestehenden Konfiguration müssen `state_file`, `status_file` und `log_file` auf Pfade zeigen, die der Dienstbenutzer beschreiben darf (empfohlen: `/var/lib/crowdnfo-cli`). Der Installer ändert diese Pfade nicht. Konfiguration und Key-Datei werden für den Dienst lesbar gemacht.
 - Neuinstallationen legen die Konfiguration unter `/var/lib/crowdnfo-cli/config.json` ab und verlinken sie nach `/etc/crowdnfo-cli/config.json`. API-Key-Datei, State und Logs liegen dann unter `/var/lib/crowdnfo-cli` und gehören dem Dienstbenutzer.
+- Der API-Key wird vom Setup in `/var/lib/crowdnfo-cli/api-key.txt` mit Modus `0600` gespeichert. Er steht weder in der systemd-Unit noch in Kommandozeilenargumenten.
 - Vorhandene API-Key-Dateien, `state_file`, `status_file` und Logs werden weder überschrieben noch gelöscht.
 - Der Installer führt keine unbemerkten Hintergrund-Updates aus.
 
@@ -134,27 +145,43 @@ Bei einem öffentlichen Repository genügt der einfache `curl`-Befehl. Der Insta
 sudo systemctl status crowdnfo-cli
 sudo journalctl -u crowdnfo-cli -f
 sudo systemctl restart crowdnfo-cli
+sudo systemctl stop crowdnfo-cli
 
-# Wenn der Dienst als nicht-root-Benutzer läuft:
-sudo -u DEIN_BENUTZER /usr/local/bin/crowdnfo-cli dashboard \
-  --config /etc/crowdnfo-cli/config.json
-sudo -u DEIN_BENUTZER /usr/local/bin/crowdnfo-cli setup \
+# Übersicht und Einstellungen als Dienstbenutzer
+sudo -u crowdnfo /usr/local/bin/crowdnfo-cli dashboard \
+  --config /var/lib/crowdnfo-cli/config.json
+sudo -u crowdnfo /usr/local/bin/crowdnfo-cli setup \
   --config /var/lib/crowdnfo-cli/config.json
 ```
 
-Der Dienst läuft als der in der Unit eingetragene Benutzer. Der Installer setzt dort standardmäßig `SUDO_USER` ein; ohne `User=`/`Group=` würde systemd den Dienst als root ausführen. Die Scan-Ordner müssen für den Dienstbenutzer lesbar sein.
+Der Dienst läuft als `crowdnfo:crowdnfo`. Die Scan-Ordner müssen für diesen Benutzer lesbar sein; der Installer ändert daran nichts. Gezielte Freigabe:
+
+```bash
+sudo setfacl -R -m u:crowdnfo:rX /pfad/zum/scan-ordner
+# oder, wenn eine lesende Gruppe existiert:
+sudo usermod -aG MEDIEN_GRUPPE crowdnfo
+sudo systemctl restart crowdnfo-cli
+```
+
+Der Dienst startet bei Abstürzen neu (`Restart=on-failure`) und beendet sich bei `systemctl stop` sauber. Status und Logs lassen sich mit den oben genannten Befehlen kopieren und weitergeben.
 
 ### Update
 
 Einfach denselben Installer erneut ausführen:
 
 ```bash
-export GITHUB_TOKEN="$(gh auth token)"   # nur bei privatem Repository
+curl -fsSL https://raw.githubusercontent.com/M4TZ3-op/CrowdNFO-cli/main/install.sh | sudo bash
+```
+
+Bei einem privaten Repository stattdessen:
+
+```bash
+export GITHUB_TOKEN="$(gh auth token)"
 gh api repos/M4TZ3-op/CrowdNFO-cli/contents/install.sh --jq .content \
   | base64 -d | sudo -E bash
 ```
 
-Der Installer lädt die neueste stabile Version, prüft die Prüfsumme, stoppt den Dienst kontrolliert, ersetzt Binary und Unit und startet den Dienst wieder. Schlägt Download, Prüfsummenprüfung, Binary-Installation oder Dienststart fehl, wird das vorherige Binary wiederhergestellt. Konfiguration, API-Key, State und Logs bleiben erhalten.
+Der Installer zeigt die bisherige und die neue Version, lädt die neueste stabile Version, prüft die Prüfsumme, stoppt den Dienst kontrolliert, ersetzt Binary und Unit und startet den Dienst wieder. Schlägt Download, Prüfsummenprüfung, Binary-Installation oder Dienststart fehl, wird das vorherige Binary wiederhergestellt. Konfiguration, API-Key, State und Logs bleiben erhalten.
 
 ### Manueller Download
 
@@ -179,8 +206,8 @@ Der Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) ba
 
 ```bash
 # Version in cmd/crowdnfo-cli/main.go anpassen
-git tag v1.2.3
-git push origin v1.2.3
+git tag v1.3.0
+git push origin v1.3.0
 ```
 
 Tags mit `-` (z. B. `v1.2.3-rc1`) werden als Pre-Release markiert und vom Installer nicht als „latest“ gewählt. Der Release-Titel lautet `crowdnfo-cli v1.2.3`; die Assets enthalten dieselbe Versionsnummer.
@@ -193,6 +220,7 @@ Falls der Release-Schritt mit fehlenden Rechten abbricht: Im Repository unter **
 crowdnfo-cli <Befehl> [Optionen]
 
 Befehle:
+  start      Startseite mit Status und verfügbaren Befehlen (auch ohne Argument)
   scan       Einmaliger Scan der konfigurierten Ordner und Upload zu CrowdNFO
   watch      Dauerhafter Überwachungsmodus für unbeaufsichtigten Betrieb
   setup      Interaktive Ersteinrichtung (Konfiguration und API-Key)
@@ -217,41 +245,43 @@ Befehle:
 
 Exit-Codes: `0` = Lauf ohne Fehler, `1` = fehlgeschlagene Uploads, ausstehende Wiederholungen (Backoff) bzw. nicht erreichbarer Scan-Ordner, `2` = Nutzungs-/Konfigurationsfehler, `3` = Authentifizierungsfehler (API-Key). Ein Lauf mit fehlgeschlagenen Uploads oder ausstehenden Wiederholungen meldet nie „OK“. `setup` endet bei Abbruch mit `0`, bei fehlenden Pflichtangaben im nicht-interaktiven Modus mit `2`; `dashboard` liefert bei Lesefehlern `1`, bei Konfigurationsfehlern `2`.
 
-`crowdnfo-cli version` zeigt die eingebettete Version sowie Commit und Build-Zeit der CI-Binaries, z. B. `crowdnfo-cli 1.2.3 (commit abc1234, built 2026-12-12T13:00:00Z)`.
+`crowdnfo-cli version` zeigt die eingebettete Version sowie Commit und Build-Zeit der CI-Binaries, z. B. `crowdnfo-cli 1.3.0 (commit abc1234, built 2026-12-12T13:00:00Z)`.
 
 `crowdnfo-cli state list` zeigt pro Release-Ordner die gespeicherten Artefakte (NFO, MediaInfo, FileList) mit Ergebnis, Zeitstempel und Fingerprint-Präfix, dazu offene Fehler mit nächstem Versuch und den Hash-Cache. `state list --json` liefert denselben Inhalt maschinenlesbar.
 
 ## Einrichtung mit `setup`
 
-`setup` führt interaktiv durch die Ersteinrichtung und speichert erst am Ende. Der Befehl respektiert `--config` und sonst denselben Pfad-Fallback wie alle anderen Befehle (`./crowdnfo-cli.json` bzw. `$CROWDNFO_CLI_CONFIG`).
+`setup` führt interaktiv durch die Ersteinrichtung und speichert erst am Ende. Der Befehl respektiert `--config` und sonst denselben Pfad-Fallback wie alle anderen Befehle (`./crowdnfo-cli.json` bzw. `$CROWDNFO_CLI_CONFIG`). Ohne Argumente zeigt `crowdnfo-cli` eine Startseite und bietet die Einrichtung an, wenn noch keine Konfiguration existiert.
 
 ```bash
+crowdnfo-cli
 crowdnfo-cli setup
 crowdnfo-cli setup --config /etc/crowdnfo-cli/config.json
 ```
 
 Ablauf:
 
-1. API-Basis-URL (Standard `https://crowdnfo.net/api/releases`)
-2. Ein oder mehrere Scan-Ordner, durch Komma getrennt; jeder Ordner wird auf Existenz und Lesbarkeit geprüft, bei Fehlern wird erneut gefragt
-3. Kategorie (optional, nur die laut API gültigen Werte)
-4. Upload-Arten (`nfo`, `mediainfo`, `filelist` bzw. `alle`)
-5. MediaInfo-Programm, falls MediaInfo-Uploads aktiv sind; ein vorhandenes `mediainfo` im `PATH` wird erkannt
-6. FileHash-Verhalten inklusive Größenlimit
-7. Optional erweiterte Werte: Watch-Intervall, Stabilitätszeit und Statusdatei
-8. Key-Quelle: Umgebungsvariable (empfohlen), separate Key-Datei oder eine vorhandene Key-Datei beibehalten
-9. Optionaler API-Verbindungstest
-10. Zusammenfassung ohne Geheimnisse, dann Bestätigung zum Speichern
+1. API-Key verdeckt eingeben; ein vorhandener Key kann mit Enter beibehalten werden
+2. API-Basis-URL (Standard `https://crowdnfo.net/api/releases`)
+3. Ein oder mehrere Scan-Ordner, durch Komma getrennt; jeder Ordner wird auf Existenz und Lesbarkeit geprüft, bei Fehlern wird erneut gefragt
+4. Upload-Arten: NFO, MediaInfo und FileList jeweils mit Ja/Nein
+5. Kategorie (optional, nur die laut API gültigen Werte)
+6. MediaInfo-Programm, falls MediaInfo-Uploads aktiv sind; ein vorhandenes `mediainfo` im `PATH` wird erkannt
+7. FileHash-Verhalten inklusive Größenlimit
+8. Optional erweiterte Werte: Watch-Intervall, Stabilitätszeit und Statusdatei
+9. Zusammenfassung ohne Geheimnisse
+10. Optionaler API-Verbindungstest (öffentlicher `GET /releases?pageSize=1`, kein Upload)
+11. Bestätigung zum Speichern; danach wird ein Dry-Run angeboten
 
 Sicherheit und Überschreiben:
 
-- Die Key-Eingabe ist verdeckt und wird nie zurückgezeigt oder geloggt.
-- Eine Key-Datei wird erst **nach** der letzten Bestätigung atomar mit Modus `0600` geschrieben. Ist die Umgebungsvariable gesetzt, hat sie Vorrang; `setup` weist darauf hin.
-- Ein vorhandener Inline-`api_key` kann in die Key-Datei übernommen und aus der Konfiguration entfernt werden.
+- Die Key-Eingabe ist verdeckt und wird nie zurückgezeigt, geloggt oder in die Shell-History geschrieben.
+- Der Key wird in einer separaten Datei mit Modus `0600` gespeichert, standardmäßig neben der Konfiguration als `api-key.txt`.
+- Eine Umgebungsvariable `CROWDNFO_API_KEY` hat weiterhin Vorrang, falls sie gesetzt ist; das Setup speichert den Key trotzdem für den Dienstbetrieb.
 - Eine bestehende Konfiguration wird nur nach ausdrücklicher Bestätigung überschrieben (Standard: nein). Bei Abbruch bleiben Konfiguration und eine eventuell geplante Key-Datei unverändert.
 - Die Konfiguration wird vor dem Speichern validiert und atomar geschrieben.
 
-Der optionale Verbindungstest ruft nur `GET {api_base_url}?pageSize=1` ohne API-Key und ohne Upload auf. Er prüft die Erreichbarkeit, **nicht** die Gültigkeit des Keys. Ein fehlgeschlagener Test verhindert das Speichern nicht.
+Der optionale Verbindungstest prüft die Erreichbarkeit, **nicht** die Gültigkeit des Keys. Ein fehlgeschlagener Test verhindert das Speichern nicht.
 
 Nicht-interaktiv:
 
@@ -259,7 +289,7 @@ Nicht-interaktiv:
 crowdnfo-cli setup --config /etc/crowdnfo-cli/config.json --non-interactive
 ```
 
-Ohne Terminal (Pipe, Cron, Automatisierung) wartet `setup` nicht auf Eingaben. Es prüft die vorhandene Konfiguration einschließlich der Existenz/Lesbarkeit der Scan-Ordner und eines konfigurierten MediaInfo-Programms und nennt fehlende oder ungültige Pflichtangaben; bei vollständiger Konfiguration endet es ohne Änderung. Für den Dienstbetrieb `setup` als derselbe Benutzer ausführen, der später `watch` startet, damit die Key-Datei lesbar ist.
+Ohne Terminal (Pipe, Cron, Automatisierung) wartet `setup` nicht auf Eingaben. Es prüft die vorhandene Konfiguration einschließlich der Existenz/Lesbarkeit der Scan-Ordner und eines konfigurierten MediaInfo-Programms und nennt fehlende oder ungültige Pflichtangaben; bei vollständiger Konfiguration endet es ohne Änderung. Für den Dienstbetrieb `setup` als derselbe Benutzer ausführen, der später `watch` startet, damit die Key-Datei lesbar ist. Mit `CROWDNFO_NO_INTERACTIVE=1` lässt sich die interaktive Erkennung auch in Skripten erzwingen; `crowdnfo-cli` ohne Argument zeigt dann nur die Startseite bzw. den Setup-Hinweis.
 
 ## Dashboard und Statistiken
 
@@ -290,18 +320,20 @@ Wichtig zur Einordnung:
 Beispielausgabe:
 
 ```
-CrowdNFO Dashboard · 2026-01-02 18:04:11
+CrowdNFO Dashboard
+Stand: 2026-01-02 18:04:11
+  State: 12 Releases · letzte Aktivität: 2026-01-02 17:55:04 (vor 9m)
+  Letzter Lauf:       2026-01-02 17:55:02 (watch, ok)
+  Gefunden            3 NFO-Dateien, 2 gültige Releases
+  Ergebnis            hochgeladen 4 · Duplikate 2 · abgelehnt 0 · übersprungen 1 · fehlgeschlagen 0 · offene Retries 1
 
-State: 12 Releases · letzte Aktivität: 2026-01-02 17:55:04 (vor 9m)
-Letzter Lauf: 2026-01-02 17:55:02 (watch, ok) · gefunden 3 · gültig 2 · hochgeladen 4 · Duplikate 2 · abgelehnt 0 · übersprungen 1 · fehlgeschlagen 0 · offene Retries 1
-
-Uploads (aktueller State pro Release und Upload-Art, keine kumulierte Historie):
-  Art        Hochgeladen  Duplikate Abgelehnt Fehlgeschlagen Versuche Übersprungen*       Nächster Retry
-  NFO                 10          2         0              0        0             0                    -
-  MediaInfo            8          1         0              0        0             0                    -
-  FileList             9          2         0              1        2             1  2026-01-02 18:10
-  Gesamt              27          5         0              1        2             1  2026-01-02 18:10
-  * Übersprungen stammt aus dem letzten gespeicherten Statusbericht; der State speichert diesen Zustand nicht. k. A. = keine Daten.
+Uploads
+  Art        Hochgeladen  Duplikate  Abgelehnt  Fehlgeschlagen  Versuche  Übersprungen*  Nächster Retry
+  NFO                10          2          0               0         0              0  -
+  MediaInfo           8          1          0               0         0              0  -
+  FileList            9          2          0               1         2              1  2026-01-02 18:10
+  Gesamt             27          5          0               1         2              1  2026-01-02 18:10
+  * Übersprungen stammt aus dem letzten Statusbericht; der State speichert diesen Zustand nicht. k. A. = keine Daten.
   Fehlgeschlagen/Versuche zählen nur offene Wiederholungen, nicht die gesamte Historie.
 
 Zuletzt verarbeitete Releases:
@@ -309,12 +341,19 @@ Zuletzt verarbeitete Releases:
   Show.S01E02.1080p.WEB-GRP        2026-01-02 17:55:04  NFO=hochgeladen MediaInfo=hochgeladen FileList=hochgeladen
   Movie.Name.2024.1080p.BluRay-GRP 2026-01-02 17:40:13  NFO=Duplikat MediaInfo=hochgeladen FileList=Duplikat
 
-Offene Wiederholungen: 1 · nächster Versuch: 2026-01-02 18:10:00 (in 6m)
-  - Broken.Release.2024-GRP · FileList · Versuche: 2 · nächster Versuch: 2026-01-02 18:10:00 (in 6m)
+Offene Wiederholungen
+! Offene Wiederholungen: 1 · nächster Versuch: 2026-01-02 18:10:00 (in 6m)
+  ! Broken.Release.2024-GRP · FileList · Versuche: 2 · nächster Versuch: 2026-01-02 18:10:00 (in 6m)
     Fehler: HTTP 500
 
-Watcher: aktiv (PID 4242, gestartet 2026-01-02 06:00:01, letzter Heartbeat 2026-01-02 18:03:41 (vor 30s))
+Watcher
+  Status               aktiv
+  PID                  4242
+  Gestartet            2026-01-02 06:00:01
+  Letzter Heartbeat    2026-01-02 18:03:41 (vor 30s)
 ```
+
+Die Startseite `crowdnfo-cli` ohne Argument zeigt dieselbe Übersicht, ergänzt um API-Key-Status, Konfigurationshinweise und die wichtigsten Befehle. Bei fehlender Konfiguration bietet sie die Einrichtung an; bei nicht-interaktivem Aufruf nennt sie stattdessen `crowdnfo-cli setup`.
 
 `--json` liefert ein Objekt mit `generated_at`, `state_configured`, `status_configured`, `total_releases`, `artifacts` (pro Upload-Art), `totals`, `last_activity`, `last_run`, `recent_releases`, `open_retry_count`, `next_retry`, `open_retries`, `watcher` und `warnings`. Pro Upload-Art enthält `skipped_last_run` die Zahl aus dem letzten Statusbericht oder `null`. Nicht verfügbare Felder werden weggelassen oder als `null` ausgegeben, nicht erfunden.
 
@@ -516,27 +555,21 @@ SIGINT/SIGTERM beenden den Watch-Modus sauber: Das laufende Release wird abgesch
 Der Ein-Befehl-Installer aus dem Abschnitt [Installation mit fertigen Binaries](#installation-mit-fertigen-binaries) übernimmt Verzeichnisse, systemd-Unit und Start automatisch. Die folgenden Schritte sind die manuelle Variante.
 
 ```bash
+sudo groupadd --system crowdnfo 2>/dev/null || true
+sudo useradd --system --gid crowdnfo --home-dir /var/lib/crowdnfo-cli \
+  --no-create-home --shell /usr/sbin/nologin crowdnfo 2>/dev/null || true
 sudo install -d -m 0755 /etc/crowdnfo-cli
-sudo install -d -m 0750 -o "$USER" -g "$(id -gn)" /var/lib/crowdnfo-cli
+sudo install -d -m 0750 -o crowdnfo -g crowdnfo /var/lib/crowdnfo-cli
 sudo install -m 0755 crowdnfo-cli /usr/local/bin/crowdnfo-cli
 sudo install -m 0644 deploy/crowdnfo-cli.service /etc/systemd/system/crowdnfo-cli.service
-sudo install -m 0644 config.example.json /etc/crowdnfo-cli/config.json
-sudo editor /etc/crowdnfo-cli/config.json
+sudo -u crowdnfo /usr/local/bin/crowdnfo-cli setup \
+  --config /var/lib/crowdnfo-cli/config.json
+sudo ln -sfn /var/lib/crowdnfo-cli/config.json /etc/crowdnfo-cli/config.json
 ```
 
-Optional den Dienstbenutzer in der Unit eintragen. Ohne `User=`/`Group=` läuft der Dienst als root:
+Die mitgelieferte Unit läuft bereits als `crowdnfo:crowdnfo`. Für einen vorhandenen Benutzer stattdessen `User=`/`Group=` in der Unit anpassen und `/var/lib/crowdnfo-cli` entsprechend berechtigen.
 
-```bash
-sudo editor /etc/systemd/system/crowdnfo-cli.service
-```
-
-```ini
-[Service]
-User=dein-benutzer
-Group=deine-gruppe
-```
-
-Der gewählte Benutzer muss `/var/lib/crowdnfo-cli` beschreiben und die Scan-Ordner lesen können.
+Der Dienstbenutzer muss `/var/lib/crowdnfo-cli` beschreiben und die Scan-Ordner lesen können. Der Setup-Assistent prüft die Lesbarkeit der Scan-Ordner bereits für diesen Benutzer.
 
 Für den Dienst absolute Pfade verwenden, damit `ProtectSystem=strict` nicht in die Quere kommt:
 
@@ -556,9 +589,9 @@ sudo systemctl enable --now crowdnfo-cli
 journalctl -u crowdnfo-cli -f
 ```
 
-Der Dienst läuft als der in der Unit eingetragene Benutzer bzw. als root, wenn keine `User=`-Zeile gesetzt ist. Bei Bedarf in der Unit `ReadOnlyPaths=/srv/downloads` ergänzen. `Restart=on-failure` startet nach Abstürzen neu; der State verhindert doppelte Uploads.
+`Restart=on-failure` startet nach Abstürzen neu; der State verhindert doppelte Uploads. Bei Bedarf in der Unit `ReadOnlyPaths=/srv/downloads` ergänzen.
 
-Für den Key im Dienstbetrieb: entweder `CROWDNFO_API_KEY` in einer Env-Datei setzen oder `api_key_file` auf eine für den Dienstbenutzer lesbare Datei zeigen lassen. Soll `setup` die Key-Datei anlegen, den Assistenten als Dienstbenutzer ausführen; die Key-Datei wird mit `0600` erstellt.
+Für den Key im Dienstbetrieb schreibt `setup` die Key-Datei mit `0600` in das Konfigurationsverzeichnis. Alternativ kann `CROWDNFO_API_KEY` in einer Env-Datei (`0600`, Besitzer root) gesetzt oder `api_key_file` auf eine für den Dienstbenutzer lesbare Datei gezeigt werden. Den Assistenten dafür als Dienstbenutzer ausführen.
 
 ## Hintergrundbetrieb unter Windows (Task Scheduler)
 
@@ -621,7 +654,7 @@ Die Artefaktstatus im JSON sind `uploaded`, `duplicate`, `rejected`, `skipped`, 
 - API-Key bevorzugt über `CROWDNFO_API_KEY` oder `api_key_file` (0600); Inline-`api_key` erzeugt eine Warnung.
 - `setup` liest den Key verdeckt, zeigt und loggt ihn nie und schreibt eine neue Key-Datei atomar mit `0600` erst nach der letzten Bestätigung. Ein vorhandener Inline-Key kann in die Key-Datei migriert werden.
 - `dashboard`/`stats` geben keine API-Keys aus und ersetzen bekannte lokale Pfade in Fehlertexten durch `<Pfad>`.
-- Empfohlene Rechte: Config und Key-Datei `0600` im Besitz des Dienstbenutzers, Env-Datei `0600` im Besitz von root, State/Status/Logs `0600` im Besitz des Dienstbenutzers. Der Installer legt keinen zusätzlichen Benutzer an; der Dienst läuft als `SUDO_USER` bzw. `CROWDNFO_SERVICE_USER` (oder als root, wenn keine User-Zeile gesetzt ist).
+- Empfohlene Rechte: Config und Key-Datei `0600` im Besitz des Dienstbenutzers `crowdnfo`, Env-Datei `0600` im Besitz von root, State/Status/Logs `0600` im Besitz des Dienstbenutzers. Der Installer legt den dedizierten Benutzer `crowdnfo` bei Bedarf an; mit `CROWDNFO_SERVICE_USER` kann ein vorhandener Benutzer gewählt werden.
 - `scan`/`watch`/`dashboard` verändern keine Quelldateien; sie schreiben State, Status, Logs und Lockfile. `setup` schreibt zusätzlich die Konfiguration und optional die Key-Datei.
 - Eine beschädigte State-Datei wird beim Öffnen (auch von `dashboard`) nach `<state_file>.corrupt-<zeitstempel>` verschoben; das ist die einzige Reparaturmaßnahme.
 - Quellordner niemals als State-/Status-/Log-/Key-Ziel konfigurieren; das Tool warnt beim Start, falls doch, und schließt seine eigenen Dateien (inkl. Config und API-Key-Datei) aus FileList und Snapshots aus.

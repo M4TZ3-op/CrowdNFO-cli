@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,10 +26,11 @@ import (
 	"crowdnfo-cli/internal/secret"
 	"crowdnfo-cli/internal/setup"
 	"crowdnfo-cli/internal/state"
+	"crowdnfo-cli/internal/ui"
 )
 
 var (
-	version   = "1.2.3"
+	version   = "1.3.0"
 	commit    = "dev"
 	buildTime = "unknown"
 )
@@ -46,10 +48,11 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		usage(stderr)
-		return exitUsage
+		return runStart(nil, stdout, stderr)
 	}
 	switch args[0] {
+	case "start":
+		return runStart(args[1:], stdout, stderr)
 	case "scan":
 		return runScan(args[1:], stdout, stderr)
 	case "watch":
@@ -69,10 +72,171 @@ func run(args []string, stdout, stderr io.Writer) int {
 		usage(stdout)
 		return exitOK
 	default:
-		fmt.Fprintf(stderr, "unbekannter Befehl %q\n\n", args[0])
+		p := ui.Detect(stderr)
+		p.Error(fmt.Sprintf("Unbekannter Befehl %q.", args[0]))
+		fmt.Fprintln(stderr)
 		usage(stderr)
 		return exitUsage
 	}
+}
+
+// runStart is the friendly entry point when no command was given.
+func runStart(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("start", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	configPath := flags.String("config", defaultConfigPath(), "Pfad zur Konfigurationsdatei")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
+		return exitUsage
+	}
+
+	p := ui.Detect(stdout)
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			printConfigProblem(stderr, *configPath, err)
+			return exitFailure
+		}
+		return startWithoutConfig(*configPath, p, stdout, stderr)
+	}
+	if err := cfg.ResolvePaths(); err != nil {
+		printConfigProblem(stderr, *configPath, err)
+		return exitFailure
+	}
+	if err := cfg.Validate(); err != nil {
+		printConfigProblem(stderr, *configPath, err)
+		return exitFailure
+	}
+
+	printStartOverview(stdout, cfg, *configPath)
+	return exitOK
+}
+
+func startWithoutConfig(configPath string, p *ui.Printer, stdout, stderr io.Writer) int {
+	p.Heading("CrowdNFO CLI")
+	p.Info("Willkommen! Mit diesem Werkzeug werden NFO-, MediaInfo- und FileList-Daten zu CrowdNFO hochgeladen.")
+	p.Section("Erste Schritte")
+	p.Bullet("Noch keine Konfiguration gefunden.")
+	p.Bullet("Die Einrichtung fragt API-Key, Scan-Ordner und Upload-Arten ab.")
+	if !stdinIsTerminal() {
+		p.Section("Einrichtung starten")
+		p.Info("crowdnfo-cli setup")
+		p.Muted("Für die interaktive Einrichtung wird ein Terminal benötigt.")
+		return exitOK
+	}
+	fmt.Fprintln(stdout)
+	yes, err := askConfirmation(os.Stdin, stdout, "Einrichtung jetzt starten?", true)
+	if err != nil {
+		p.Section("Einrichtung starten")
+		p.Info("crowdnfo-cli setup")
+		p.Muted("Für die interaktive Einrichtung wird ein Terminal benötigt.")
+		return exitOK
+	}
+	if !yes {
+		p.Section("Später einrichten")
+		p.Info("crowdnfo-cli setup")
+		return exitOK
+	}
+	code := runSetup([]string{"--config", configPath}, stdout, stderr)
+	if code != exitOK {
+		return code
+	}
+	return exitOK
+}
+
+func printStartOverview(stdout io.Writer, cfg *config.Config, configPath string) {
+	p := ui.Detect(stdout)
+	overview, err := dashboard.Build(dashboard.Options{
+		StatePath:   cfg.StateFile,
+		StatusPath:  cfg.StatusFile,
+		LockPath:    cfg.StateFile + ".lock",
+		Limit:       5,
+		RedactPaths: dashboardRedactPaths(cfg, configPath),
+	})
+	if err != nil {
+		p.Error("Übersicht konnte nicht geladen werden: " + err.Error())
+		p.Info("Prüfe die Konfiguration mit: crowdnfo-cli setup --config \"" + configPath + "\"")
+		return
+	}
+	dashboard.WriteTextColored(stdout, overview, ui.ColorSupported(stdout))
+
+	p.Section("System")
+	p.Label("Konfiguration:", "gefunden")
+	p.Label("API:", cfg.APIBaseURL)
+	p.Label("Verbindung:", "nicht gespeichert; wird beim nächsten Lauf geprüft")
+	if _, _, err := cfg.ResolveAPIKey(); err != nil {
+		p.Warning("API-Key fehlt. Starte die Einrichtung mit: crowdnfo-cli setup")
+	} else {
+		p.Success("API-Key ist hinterlegt.")
+	}
+	p.Muted("Der API-Key wird aus einer geschützten Datei oder Umgebungsvariable gelesen und nie angezeigt.")
+	for _, warning := range cfg.Warnings() {
+		p.Warning(warning)
+	}
+
+	suffix := configSuffix(configPath)
+	p.Section("Verfügbare Befehle")
+	p.Table(
+		[]string{"Befehl", "Zweck"},
+		[][]string{
+			{"scan --dry-run" + suffix, "Gefundene Dateien prüfen, ohne etwas hochzuladen"},
+			{"scan" + suffix, "Einmalig scannen und hochladen"},
+			{"watch" + suffix, "Dauerhaft im Hintergrund überwachen"},
+			{"dashboard" + suffix, "Diese Übersicht und Upload-Historie anzeigen"},
+			{"setup --config \"" + configPath + "\"", "Einstellungen ändern"},
+		},
+		[]bool{false, false},
+	)
+}
+
+func configSuffix(configPath string) string {
+	if filepath.Clean(configPath) == filepath.Clean(defaultConfigPath()) {
+		return ""
+	}
+	return " --config \"" + configPath + "\""
+}
+
+func askConfirmation(in io.Reader, out io.Writer, question string, defaultYes bool) (bool, error) {
+	suffix := "[J/n]"
+	if !defaultYes {
+		suffix = "[j/N]"
+	}
+	reader := bufio.NewReader(in)
+	for {
+		fmt.Fprintf(out, "%s %s: ", question, suffix)
+		line, err := reader.ReadString('\n')
+		value := strings.ToLower(strings.TrimSpace(line))
+		if err != nil && value == "" {
+			return false, err
+		}
+		switch value {
+		case "":
+			return defaultYes, nil
+		case "j", "ja", "y", "yes":
+			return true, nil
+		case "n", "nein", "no":
+			return false, nil
+		default:
+			fmt.Fprintln(out, "  Bitte j oder n eingeben.")
+		}
+	}
+}
+
+func printConfigProblem(writer io.Writer, configPath string, err error) {
+	p := ui.Detect(writer)
+	if os.IsNotExist(err) {
+		p.Heading("Einrichtung fehlt")
+		p.Info("Noch keine Konfiguration gefunden: " + configPath)
+		p.Bullet("Starte die Einrichtung mit: crowdnfo-cli setup")
+		p.Bullet("Oder gib einen anderen Pfad an: crowdnfo-cli setup --config PFAD")
+		return
+	}
+	p.Heading("Konfiguration prüfen")
+	p.Error(err.Error())
+	p.Bullet("Starte die Einrichtung mit: crowdnfo-cli setup --config \"" + configPath + "\"")
+	p.Bullet("Prüfe Pfad, Leserechte und JSON-Format der Konfiguration.")
 }
 
 type folderList []string
@@ -106,7 +270,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 
 	cfg, err := loadConfig(*configPath, folders)
 	if err != nil {
-		fmt.Fprintln(stderr, "Fehler:", err)
+		printConfigProblem(stderr, *configPath, err)
 		return exitUsage
 	}
 
@@ -185,7 +349,7 @@ func runWatch(args []string, stdout, stderr io.Writer) int {
 
 	cfg, err := loadConfig(*configPath, folders)
 	if err != nil {
-		fmt.Fprintln(stderr, "Fehler:", err)
+		printConfigProblem(stderr, *configPath, err)
 		return exitUsage
 	}
 	if *interval > 0 {
@@ -269,7 +433,7 @@ func runSetup(args []string, stdout, stderr io.Writer) int {
 	}
 
 	interactive := !*nonInteractive && stdinIsTerminal()
-	_, err := setup.Run(setup.Options{
+	result, err := setup.Run(setup.Options{
 		ConfigPath:  *configPath,
 		In:          os.Stdin,
 		Out:         stdout,
@@ -282,7 +446,25 @@ func runSetup(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Fehler:", err)
 		return exitUsage
 	}
+	if interactive && result.Saved {
+		return offerDryRun(*configPath, stdout, stderr)
+	}
 	return exitOK
+}
+
+func offerDryRun(configPath string, stdout, stderr io.Writer) int {
+	p := ui.Detect(stdout)
+	fmt.Fprintln(stdout)
+	yes, err := askConfirmation(os.Stdin, stdout, "Jetzt einen Dry-Run ausführen? (zeigt nur, was hochgeladen würde)", true)
+	if err != nil {
+		p.Warning("Dry-Run übersprungen: " + err.Error())
+		return exitOK
+	}
+	if !yes {
+		p.Info("Später starten mit: crowdnfo-cli scan --config \"" + configPath + "\" --dry-run")
+		return exitOK
+	}
+	return runScan([]string{"--config", configPath, "--dry-run"}, stdout, stderr)
 }
 
 func runDashboard(name string, args []string, stdout, stderr io.Writer) int {
@@ -305,7 +487,7 @@ func runDashboard(name string, args []string, stdout, stderr io.Writer) int {
 
 	cfg, err := openStateConfig(*configPath)
 	if err != nil {
-		fmt.Fprintln(stderr, "Fehler:", err)
+		printConfigProblem(stderr, *configPath, err)
 		return exitUsage
 	}
 	interactive := !*jsonOutput && !*noInteractive && stdinIsTerminal()
@@ -374,7 +556,7 @@ func runStateList(args []string, stdout, stderr io.Writer) int {
 
 	cfg, err := openStateConfig(*configPath)
 	if err != nil {
-		fmt.Fprintln(stderr, "Fehler:", err)
+		printConfigProblem(stderr, *configPath, err)
 		return exitUsage
 	}
 	store, warnings, err := state.Open(cfg.StateFile)
@@ -481,7 +663,7 @@ func runStateForget(args []string, stdout, stderr io.Writer) int {
 
 	cfg, err := openStateConfig(configPath)
 	if err != nil {
-		fmt.Fprintln(stderr, "Fehler:", err)
+		printConfigProblem(stderr, configPath, err)
 		return exitUsage
 	}
 	lock, err := runlock.Acquire(cfg.StateFile+".lock", 5*time.Minute)
@@ -540,7 +722,7 @@ func runStatePrune(args []string, stdout, stderr io.Writer) int {
 
 	cfg, err := openStateConfig(*configPath)
 	if err != nil {
-		fmt.Fprintln(stderr, "Fehler:", err)
+		printConfigProblem(stderr, *configPath, err)
 		return exitUsage
 	}
 
@@ -670,6 +852,9 @@ func loadConfig(path string, folders folderList) (*config.Config, error) {
 	if len(folders) > 0 {
 		cfg.ScanFolders = append([]string(nil), folders...)
 	}
+	if err := cfg.ResolvePaths(); err != nil {
+		return nil, err
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -734,6 +919,9 @@ func versionString() string {
 }
 
 func stdinIsTerminal() bool {
+	if value := strings.TrimSpace(os.Getenv("CROWDNFO_NO_INTERACTIVE")); value != "" && value != "0" {
+		return false
+	}
 	info, err := os.Stdin.Stat()
 	if err != nil {
 		return false
@@ -742,9 +930,12 @@ func stdinIsTerminal() bool {
 }
 
 func usage(writer io.Writer) {
-	fmt.Fprintln(writer, `crowdnfo-cli <Befehl> [Optionen]
+	fmt.Fprintln(writer, `crowdnfo-cli [Befehl] [Optionen]
+
+Ohne Befehl startet eine Übersicht; ohne Einrichtung wird die Einrichtung angeboten.
 
 Befehle:
+  start      Startseite mit Status und verfügbaren Befehlen
   scan       Einmaliger Scan der konfigurierten Ordner und Upload zu CrowdNFO
   watch      Dauerhafter Überwachungsmodus für unbeaufsichtigten Betrieb
   setup      Interaktive Ersteinrichtung (Konfiguration und API-Key)
@@ -754,6 +945,7 @@ Befehle:
   version    Version anzeigen
 
 Beispiele:
+  crowdnfo-cli
   crowdnfo-cli setup
   crowdnfo-cli setup --config /etc/crowdnfo-cli/config.json
   crowdnfo-cli scan --dry-run

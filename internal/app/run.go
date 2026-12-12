@@ -22,6 +22,7 @@ import (
 	"crowdnfo-cli/internal/release"
 	"crowdnfo-cli/internal/stability"
 	"crowdnfo-cli/internal/state"
+	"crowdnfo-cli/internal/ui"
 	"crowdnfo-cli/internal/webhook"
 )
 
@@ -903,48 +904,53 @@ func (r *Runner) print(summary Summary, mode string) {
 		fmt.Fprintln(r.out, string(data))
 		return
 	}
+	p := ui.Detect(r.out)
 	if len(summary.RootErrors) > 0 {
-		fmt.Fprintln(r.out, "Scan-Ordner mit Fehlern:")
+		p.Section("Scan-Ordner mit Fehlern:")
 		for _, rootErr := range summary.RootErrors {
-			fmt.Fprintf(r.out, "  %s\n", rootErr)
+			p.Bullet(rootErr)
 		}
 	}
 	if len(summary.SkippedNFOs) > 0 {
-		fmt.Fprintln(r.out, "Übersprungene NFO-Dateien:")
+		p.Section("Übersprungene NFO-Dateien:")
 		skips := append([]release.Skip(nil), summary.SkippedNFOs...)
 		sort.Slice(skips, func(i, j int) bool { return skips[i].Path < skips[j].Path })
 		for _, skip := range skips {
-			fmt.Fprintf(r.out, "  %s: %s\n", skip.Path, skip.Reason)
+			p.Bullet(skip.Path + ": " + skip.Reason)
 		}
 	}
 	for _, result := range summary.Releases {
-		fmt.Fprintf(r.out, "\nRelease: %s\n", result.Name)
+		p.Section("Release: " + result.Name)
+		rows := make([][]string, 0, len(result.Artifacts))
 		for _, artifact := range result.Artifacts {
-			fmt.Fprintf(r.out, "  %-9s %-12s %s\n", artifact.Artifact, statusText(artifact.Status), strings.TrimSpace(artifact.Detail))
+			rows = append(rows, []string{artifact.Artifact, statusText(artifact.Status), strings.TrimSpace(artifact.Detail)})
 		}
+		p.Table([]string{"Upload", "Status", "Detail"}, rows, []bool{false, false, false})
 		for _, note := range result.Notes {
-			fmt.Fprintf(r.out, "  Hinweis   %s\n", note)
+			p.Bullet(note)
 		}
 	}
-	fmt.Fprintf(r.out, "\nGefunden: %d NFO-Datei(en), gültige Releases: %d\n", summary.FoundNFOs, summary.ValidReleases)
-	fmt.Fprintf(r.out, "Hochgeladen: %d  Dupliziert: %d  Abgelehnt: %d  Übersprungen: %d  Fehlgeschlagen: %d\n", summary.Uploaded, summary.Duplicates, summary.Rejected, summary.Skipped, summary.Failed)
+	p.Section("Zusammenfassung")
+	p.Label("Gefunden:", fmt.Sprintf("%d NFO-Datei(en), %d gültige Releases", summary.FoundNFOs, summary.ValidReleases))
+	p.Label("Ergebnis:", fmt.Sprintf("hochgeladen %d · dupliziert %d · abgelehnt %d · übersprungen %d · fehlgeschlagen %d",
+		summary.Uploaded, summary.Duplicates, summary.Rejected, summary.Skipped, summary.Failed))
 	if r.dryRun {
-		fmt.Fprintf(r.out, "Geplant: %d\n", summary.Planned)
+		p.Label("Geplant:", fmt.Sprintf("%d", summary.Planned))
 	}
 	if summary.PendingRetries > 0 {
-		fmt.Fprintf(r.out, "Ausstehend: %d (Backoff)\n", summary.PendingRetries)
+		p.Label("Ausstehend:", fmt.Sprintf("%d (Backoff)", summary.PendingRetries))
 	}
 	switch {
 	case summary.Failed > 0 || len(summary.RootErrors) > 0:
-		fmt.Fprintln(r.out, "Ergebnis: FEHLGESCHLAGEN")
+		p.Error("Ergebnis: FEHLGESCHLAGEN")
 	case r.dryRun:
-		fmt.Fprintln(r.out, "Ergebnis: DRY-RUN (keine Uploads ausgeführt)")
+		p.Info("Ergebnis: DRY-RUN (keine Uploads ausgeführt)")
 	case summary.PendingRetries > 0:
-		fmt.Fprintln(r.out, "Ergebnis: AUSSTEHEND (Wiederholungen zurückgestellt)")
+		p.Warning("Ergebnis: AUSSTEHEND (Wiederholungen zurückgestellt)")
 	case summary.Rejected > 0:
-		fmt.Fprintf(r.out, "Ergebnis: OK (%d abgelehnt)\n", summary.Rejected)
+		p.Warning(fmt.Sprintf("Ergebnis: OK (%d abgelehnt)", summary.Rejected))
 	default:
-		fmt.Fprintln(r.out, "Ergebnis: OK")
+		p.Success("Ergebnis: OK")
 	}
 }
 

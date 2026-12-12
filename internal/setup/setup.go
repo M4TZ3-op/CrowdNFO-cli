@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"crowdnfo-cli/internal/config"
+	"crowdnfo-cli/internal/ui"
 )
 
 var ErrIncomplete = errors.New("setup incomplete")
@@ -47,6 +48,7 @@ type prompter struct {
 	reader *bufio.Reader
 	out    io.Writer
 	secret func() (string, error)
+	ui     *ui.Printer
 }
 
 func Run(options Options) (Result, error) {
@@ -69,7 +71,8 @@ func Run(options Options) (Result, error) {
 	}
 
 	p := newPrompter(options.In, out, options.SecretReader)
-	fmt.Fprintln(out, "CrowdNFO CLI Einrichtung")
+	p.ui.Heading("CrowdNFO CLI – Einrichtung")
+	p.ui.Muted("In wenigen Schritten ist der Upload bereit. Mit Enter werden die Standardwerte übernommen.")
 	fmt.Fprintf(out, "Konfiguration: %s (%s)\n", path, existingLabel(exists))
 	if loadErr != nil {
 		fmt.Fprintf(out, "Bestehende Konfiguration konnte nicht gelesen werden: %v\n", loadErr)
@@ -86,11 +89,17 @@ func Run(options Options) (Result, error) {
 		cfg = defaultsFor(path)
 	}
 
+	p.ui.Section("1. API-Zugang")
+	pending, err := setupKey(p, cfg, path, out)
+	if err != nil {
+		return promptFailure(out, path, err)
+	}
 	cfg.APIBaseURL, err = p.ask("CrowdNFO-API-Basis-URL", cfg.APIBaseURL, validateURL)
 	if err != nil {
 		return promptFailure(out, path, err)
 	}
 
+	p.ui.Section("2. Scan-Ordner")
 	defaultFolders := strings.Join(cfg.ScanFolders, ", ")
 	foldersText, err := p.ask("Scan-Ordner (durch Komma getrennt)", defaultFolders, validateFolderList)
 	if err != nil {
@@ -102,21 +111,16 @@ func Run(options Options) (Result, error) {
 	}
 	cfg.ScanFolders = folders
 
+	p.ui.Section("3. Upload-Arten")
+	if err := askUploadTypes(p, cfg); err != nil {
+		return promptFailure(out, path, err)
+	}
+
+	p.ui.Section("4. Optionen")
 	cfg.Category, err = p.ask("Kategorie ("+strings.Join(config.Categories(), ", ")+"; leer = weglassen)", cfg.Category, validateCategory)
 	if err != nil {
 		return promptFailure(out, path, err)
 	}
-
-	defaultUploads := uploadTypes(cfg)
-	uploadsText, err := p.ask("Upload-Arten (nfo, mediainfo, filelist)", defaultUploads, validateUploads)
-	if err != nil {
-		return promptFailure(out, path, err)
-	}
-	nfo, mediaInfo, fileList, err := parseUploads(uploadsText)
-	if err != nil {
-		return Result{}, err
-	}
-	cfg.UploadNFO, cfg.UploadMediaInfo, cfg.UploadFileList = nfo, mediaInfo, fileList
 
 	if cfg.UploadMediaInfo {
 		cfg.MediaInfoPath, err = p.ask("MediaInfo-Programm (leer = aus PATH)", cfg.MediaInfoPath, validateMediaInfoPath)
@@ -125,9 +129,9 @@ func Run(options Options) (Result, error) {
 		}
 		if cfg.MediaInfoPath == "" {
 			if found, lookErr := exec.LookPath("mediainfo"); lookErr == nil {
-				fmt.Fprintf(out, "  Gefunden: %s\n", found)
+				p.ui.Bullet("Gefunden: " + found)
 			} else {
-				fmt.Fprintln(out, "  Hinweis: mediainfo nicht im PATH; MediaInfo-Uploads werden beim Lauf übersprungen.")
+				p.ui.Warning("mediainfo nicht im PATH; MediaInfo-Uploads werden beim Lauf übersprungen.")
 			}
 		}
 	}
@@ -175,10 +179,15 @@ func Run(options Options) (Result, error) {
 		}
 	}
 
-	pending, err := setupKey(p, cfg, path, out)
-	if err != nil {
-		return promptFailure(out, path, err)
+	cfg.APIKey = ""
+	if err := cfg.Validate(); err != nil {
+		return Result{}, fmt.Errorf("config validation failed: %w", err)
 	}
+	if err := cfg.ResolvePaths(); err != nil {
+		return Result{}, fmt.Errorf("config path resolution failed: %w", err)
+	}
+	p.ui.Section("5. Zusammenfassung:")
+	printSummary(out, cfg, path, pending)
 
 	testNow, err := p.askYesNo("API-Verbindung jetzt testen? (öffentlicher /releases-Endpunkt, kein Upload)", true)
 	if err != nil {
@@ -189,18 +198,12 @@ func Run(options Options) (Result, error) {
 		connErr := testConnection(ctx, cfg.APIBaseURL)
 		cancel()
 		if connErr != nil {
-			fmt.Fprintf(out, "  Verbindungstest fehlgeschlagen: %v\n", connErr)
-			fmt.Fprintln(out, "  Die Konfiguration kann trotzdem gespeichert werden.")
+			p.ui.Warning(fmt.Sprintf("Verbindungstest fehlgeschlagen: %v", connErr))
+			p.ui.Muted("Die Konfiguration kann trotzdem gespeichert werden.")
 		} else {
-			fmt.Fprintln(out, "  API erreichbar (der API-Key wurde dabei nicht geprüft).")
+			p.ui.Success("API erreichbar (der API-Key wurde dabei nicht geprüft).")
 		}
 	}
-
-	cfg.APIKey = ""
-	if err := cfg.Validate(); err != nil {
-		return Result{}, fmt.Errorf("config validation failed: %w", err)
-	}
-	printSummary(out, cfg, path, pending)
 
 	overwrite := fileExists(path)
 	question := "Konfiguration speichern?"
@@ -238,6 +241,9 @@ func runNonInteractive(path string, cfg *config.Config, exists bool, loadErr err
 	} else if !exists {
 		problems = append(problems, "Konfigurationsdatei fehlt: "+path)
 	} else {
+		if err := cfg.ResolvePaths(); err != nil {
+			problems = append(problems, err.Error())
+		}
 		if err := cfg.Validate(); err != nil {
 			problems = append(problems, err.Error())
 		} else {
@@ -290,13 +296,14 @@ func newPrompter(in io.Reader, out io.Writer, secret func() (string, error)) *pr
 	if out == nil {
 		out = io.Discard
 	}
-	return &prompter{reader: bufio.NewReader(in), out: out, secret: secret}
+	return &prompter{reader: bufio.NewReader(in), out: out, secret: secret, ui: ui.Detect(out)}
 }
 
 func (p *prompter) ask(label, defaultValue string, validate func(string) error) (string, error) {
+	label = p.ui.Cyan(label)
 	for {
 		if defaultValue != "" {
-			fmt.Fprintf(p.out, "%s [%s]: ", label, defaultValue)
+			fmt.Fprintf(p.out, "%s [%s]: ", label, p.ui.Muted(defaultValue))
 		} else {
 			fmt.Fprintf(p.out, "%s: ", label)
 		}
@@ -324,7 +331,7 @@ func (p *prompter) askYesNo(label string, defaultYes bool) (bool, error) {
 		suffix = "[j/N]"
 	}
 	for {
-		fmt.Fprintf(p.out, "%s %s: ", label, suffix)
+		fmt.Fprintf(p.out, "%s %s: ", p.ui.Cyan(label), p.ui.Muted(suffix))
 		line, err := p.reader.ReadString('\n')
 		value := strings.ToLower(strings.TrimSpace(line))
 		if err != nil && value == "" {
@@ -340,32 +347,6 @@ func (p *prompter) askYesNo(label string, defaultYes bool) (bool, error) {
 		default:
 			fmt.Fprintln(p.out, "  Bitte j oder n eingeben.")
 		}
-	}
-}
-
-func (p *prompter) askChoice(label string, options []string, defaultIndex int) (int, error) {
-	if defaultIndex < 0 || defaultIndex >= len(options) {
-		defaultIndex = 0
-	}
-	fmt.Fprintln(p.out, label)
-	for index, option := range options {
-		fmt.Fprintf(p.out, "  %d) %s\n", index+1, option)
-	}
-	for {
-		fmt.Fprintf(p.out, "Auswahl [%d]: ", defaultIndex+1)
-		line, err := p.reader.ReadString('\n')
-		value := strings.TrimSpace(line)
-		if err != nil && value == "" {
-			return 0, err
-		}
-		if value == "" {
-			return defaultIndex, nil
-		}
-		number, parseErr := strconv.Atoi(value)
-		if parseErr == nil && number >= 1 && number <= len(options) {
-			return number - 1, nil
-		}
-		fmt.Fprintln(p.out, "  Ungültige Auswahl.")
 	}
 }
 
@@ -400,9 +381,13 @@ func (p *prompter) askSize(label string, defaultBytes int64) (int64, error) {
 	}
 }
 
-func (p *prompter) askSecret(label string) (string, error) {
+func (p *prompter) askSecretOptional(label string, hasExisting bool) (string, error) {
 	for {
-		fmt.Fprintf(p.out, "%s (Eingabe wird nicht angezeigt): ", label)
+		if hasExisting {
+			fmt.Fprintf(p.out, "%s (verdeckt, leer = bisherigen Key behalten): ", p.ui.Cyan(label))
+		} else {
+			fmt.Fprintf(p.out, "%s (verdeckt): ", p.ui.Cyan(label))
+		}
 		var value string
 		var err error
 		if p.secret != nil {
@@ -420,133 +405,86 @@ func (p *prompter) askSecret(label string) (string, error) {
 			return "", err
 		}
 		value = strings.TrimSpace(value)
+		if value == "" && hasExisting {
+			return "", nil
+		}
 		if value == "" {
-			fmt.Fprintln(p.out, "  Der Wert darf nicht leer sein.")
+			p.ui.Warning("Bitte einen API-Key eingeben.")
 			continue
 		}
 		return value, nil
 	}
 }
 
+func askUploadTypes(p *prompter, cfg *config.Config) error {
+	for {
+		nfo, err := p.askYesNo("NFO hochladen?", cfg.UploadNFO)
+		if err != nil {
+			return err
+		}
+		mediaInfo, err := p.askYesNo("MediaInfo hochladen?", cfg.UploadMediaInfo)
+		if err != nil {
+			return err
+		}
+		fileList, err := p.askYesNo("FileList hochladen?", cfg.UploadFileList)
+		if err != nil {
+			return err
+		}
+		if !nfo && !mediaInfo && !fileList {
+			p.ui.Warning("Mindestens eine Upload-Art muss aktiv sein.")
+			continue
+		}
+		cfg.UploadNFO = nfo
+		cfg.UploadMediaInfo = mediaInfo
+		cfg.UploadFileList = fileList
+		return nil
+	}
+}
+
 func setupKey(p *prompter, cfg *config.Config, configPath string, out io.Writer) (pendingWrite, error) {
-	var pending pendingWrite
 	inline := strings.TrimSpace(cfg.APIKey)
 	envName := strings.TrimSpace(cfg.APIKeyEnv)
 	if envName == "" {
 		envName = "CROWDNFO_API_KEY"
 	}
 	cfg.APIKeyEnv = envName
-	envSet := strings.TrimSpace(os.Getenv(envName)) != ""
-	existingFile := strings.TrimSpace(cfg.APIKeyFile)
-	fileUsable := existingFile != "" && fileExists(existingFile)
+	envValue := strings.TrimSpace(os.Getenv(envName))
 
-	fmt.Fprintln(out, "\nAPI-Key:")
-	fmt.Fprintf(out, "  Umgebungsvariable %s: %s\n", envName, yesNo(envSet, "gesetzt", "nicht gesetzt"))
-	if existingFile != "" {
-		fmt.Fprintf(out, "  Key-Datei: %s (%s)\n", existingFile, yesNo(fileUsable, "vorhanden", "fehlt"))
+	keyPath := strings.TrimSpace(cfg.APIKeyFile)
+	if keyPath == "" {
+		keyPath = filepath.Join(filepath.Dir(configPath), "api-key.txt")
 	}
-	if inline != "" {
-		fmt.Fprintln(out, "  Hinweis: Ein Inline-API-Key ist in der Konfiguration gespeichert und wird nach dem Speichern entfernt.")
+	keyPath = configRelative(configPath, keyPath)
+	if filepath.Clean(keyPath) == filepath.Clean(configPath) {
+		keyPath = filepath.Join(filepath.Dir(configPath), "api-key.txt")
 	}
+	hasFile := fileExists(keyPath)
+	existingValue := inline
+	if existingValue == "" {
+		existingValue = envValue
+	}
+	hasExisting := hasFile || existingValue != ""
 
-	var options []string
-	var modes []string
-	options = append(options, "Umgebungsvariable "+envName+" (empfohlen)")
-	modes = append(modes, "env")
-	options = append(options, "Separate Key-Datei (Modus 0600)")
-	modes = append(modes, "file")
-	if fileUsable && inline == "" {
-		options = append(options, "Bestehende Key-Datei beibehalten")
-		modes = append(modes, "keep")
+	fmt.Fprintf(out, "  API-Key wird getrennt von der Konfiguration gespeichert: %s\n", keyPath)
+	if hasExisting {
+		p.ui.Muted("Ein vorhandener API-Key wurde erkannt. Er wird nicht angezeigt.")
 	}
-	defaultIndex := 1
-	if envSet {
-		defaultIndex = 0
-	} else if inline != "" {
-		defaultIndex = 1
-	} else if fileUsable {
-		defaultIndex = len(options) - 1
-	}
-	index, err := p.askChoice("Key-Quelle wählen:", options, defaultIndex)
+	value, err := p.askSecretOptional("API-Key", hasExisting)
 	if err != nil {
-		return pending, err
+		return pendingWrite{}, err
 	}
 
-	switch modes[index] {
-	case "env":
-		cfg.APIKeyEnv = envName
-		cfg.APIKeyFile = ""
-		cfg.APIKey = ""
-		if !envSet {
-			fmt.Fprintf(out, "  Hinweis: %s ist nicht gesetzt. Setze die Variable vor dem ersten Scan.\n", envName)
+	cfg.APIKey = ""
+	cfg.APIKeyFile = keyPath
+	if value == "" {
+		if hasFile {
+			return pendingWrite{}, nil
 		}
-	case "keep":
-		cfg.APIKey = ""
-	case "file":
-		keyPath, keyValue, err := promptKeyFile(p, cfg, configPath, out, inline)
-		if err != nil {
-			return pending, err
-		}
-		cfg.APIKeyFile = keyPath
-		cfg.APIKey = ""
-		pending = pendingWrite{path: keyPath, value: keyValue, write: true}
-		if envSet {
-			fmt.Fprintf(out, "  Hinweis: %s ist gesetzt und hat Vorrang vor der Key-Datei.\n", envName)
+		if existingValue != "" {
+			value = existingValue
 		}
 	}
-	if pending.write {
-		fmt.Fprintf(out, "  Verwendete Quelle: Key-Datei %s (wird beim Speichern angelegt)\n", pending.path)
-	} else if _, source, resolveErr := cfg.ResolveAPIKey(); resolveErr == nil {
-		fmt.Fprintf(out, "  Verwendete Quelle: %s\n", source)
-	} else {
-		fmt.Fprintf(out, "  Hinweis: %v\n", resolveErr)
-	}
-	return pending, nil
-}
-
-func promptKeyFile(p *prompter, cfg *config.Config, configPath string, out io.Writer, inline string) (string, string, error) {
-	defaultPath := strings.TrimSpace(cfg.APIKeyFile)
-	if defaultPath == "" {
-		defaultPath = filepath.Join(filepath.Dir(configPath), "api-key.txt")
-	}
-	for {
-		keyPath, err := p.ask("Pfad der Key-Datei", defaultPath, validateKeyPath)
-		if err != nil {
-			return "", "", err
-		}
-		keyPath = configRelative(configPath, keyPath)
-		if filepath.Clean(keyPath) == filepath.Clean(configPath) {
-			fmt.Fprintln(out, "  Die Key-Datei darf nicht die Konfigurationsdatei sein.")
-			continue
-		}
-		exists := fileExists(keyPath)
-		if exists {
-			overwrite, err := p.askYesNo(fmt.Sprintf("%s existiert bereits. Überschreiben?", keyPath), false)
-			if err != nil {
-				return "", "", err
-			}
-			if !overwrite {
-				continue
-			}
-		}
-		value := ""
-		if inline != "" {
-			reuse, err := p.askYesNo("Vorhandenen Inline-Key in diese Datei übernehmen?", true)
-			if err != nil {
-				return "", "", err
-			}
-			if reuse {
-				value = inline
-			}
-		}
-		if value == "" {
-			value, err = p.askSecret("API-Key")
-			if err != nil {
-				return "", "", err
-			}
-		}
-		return keyPath, value, nil
-	}
+	return pendingWrite{path: keyPath, value: value, write: true}, nil
 }
 
 func writeSecretFile(path, value string) error {
@@ -594,36 +532,37 @@ func writeSecretFile(path, value string) error {
 }
 
 func printSummary(out io.Writer, cfg *config.Config, path string, pending pendingWrite) {
-	fmt.Fprintln(out, "\nZusammenfassung:")
-	fmt.Fprintf(out, "  Konfiguration: %s\n", path)
-	fmt.Fprintf(out, "  API-Basis-URL: %s\n", cfg.APIBaseURL)
-	fmt.Fprintf(out, "  Scan-Ordner: %s\n", strings.Join(cfg.ScanFolders, ", "))
-	fmt.Fprintf(out, "  Kategorie: %s\n", displayEmpty(cfg.Category, "(weglassen)"))
-	fmt.Fprintf(out, "  Uploads: NFO=%s, MediaInfo=%s, FileList=%s\n", onOff(cfg.UploadNFO), onOff(cfg.UploadMediaInfo), onOff(cfg.UploadFileList))
-	fmt.Fprintf(out, "  MediaInfo-Programm: %s\n", displayEmpty(cfg.MediaInfoPath, "PATH"))
-	fmt.Fprintf(out, "  FileHash: %s", onOff(cfg.ComputeFileHash))
+	p := ui.Detect(out)
+	p.Label("Konfiguration:", path)
+	p.Label("API-Basis-URL:", cfg.APIBaseURL)
+	p.Label("Scan-Ordner:", strings.Join(cfg.ScanFolders, ", "))
+	p.Label("Kategorie:", displayEmpty(cfg.Category, "(weglassen)"))
+	p.Label("Uploads:", fmt.Sprintf("NFO=%s, MediaInfo=%s, FileList=%s", onOff(cfg.UploadNFO), onOff(cfg.UploadMediaInfo), onOff(cfg.UploadFileList)))
+	p.Label("MediaInfo-Programm:", displayEmpty(cfg.MediaInfoPath, "PATH"))
+	hash := onOff(cfg.ComputeFileHash)
 	if cfg.ComputeFileHash {
-		fmt.Fprintf(out, " (Limit: %s)", formatSize(cfg.MaxHashFileSizeBytes))
+		hash += fmt.Sprintf(" (Limit: %s)", formatSize(cfg.MaxHashFileSizeBytes))
 	}
-	fmt.Fprintln(out)
-	fmt.Fprintf(out, "  Watch: %ds, Stabilität: %ds, Statusdatei: %s\n", cfg.WatchIntervalSeconds, cfg.FileStableSeconds, displayEmpty(cfg.StatusFile, "aus"))
+	p.Label("FileHash:", hash)
+	p.Label("Watch:", fmt.Sprintf("%ds, Stabilität: %ds, Statusdatei: %s", cfg.WatchIntervalSeconds, cfg.FileStableSeconds, displayEmpty(cfg.StatusFile, "aus")))
 	if pending.write {
-		fmt.Fprintf(out, "  API-Key: Key-Datei %s (wird beim Speichern angelegt)\n", pending.path)
+		p.Label("API-Key:", "Key-Datei "+pending.path+" (wird beim Speichern angelegt)")
 		return
 	}
 	if _, source, err := cfg.ResolveAPIKey(); err == nil {
-		fmt.Fprintf(out, "  API-Key: %s\n", source)
+		p.Label("API-Key:", source)
 	} else {
-		fmt.Fprintf(out, "  API-Key: nicht verfügbar (%v)\n", err)
+		p.Label("API-Key:", fmt.Sprintf("nicht verfügbar (%v)", err))
 	}
 }
 
 func printNextSteps(out io.Writer, path string) {
-	fmt.Fprintln(out, "\nNächste Schritte:")
-	fmt.Fprintf(out, "  crowdnfo-cli scan --config \"%s\" --dry-run\n", path)
-	fmt.Fprintf(out, "  crowdnfo-cli scan --config \"%s\"\n", path)
-	fmt.Fprintf(out, "  crowdnfo-cli watch --config \"%s\"\n", path)
-	fmt.Fprintf(out, "  crowdnfo-cli dashboard --config \"%s\"\n", path)
+	p := ui.Detect(out)
+	p.Section("Nächste Schritte:")
+	p.Bullet("Prüfen: crowdnfo-cli scan --config \"" + path + "\" --dry-run")
+	p.Bullet("Hochladen: crowdnfo-cli scan --config \"" + path + "\"")
+	p.Bullet("Überwachen: crowdnfo-cli watch --config \"" + path + "\"")
+	p.Bullet("Übersicht: crowdnfo-cli dashboard --config \"" + path + "\"")
 }
 
 func promptFailure(out io.Writer, path string, err error) (Result, error) {
@@ -726,52 +665,6 @@ func validateCategory(value string) error {
 	return nil
 }
 
-func validateUploads(value string) error {
-	_, _, _, err := parseUploads(value)
-	return err
-}
-
-func parseUploads(value string) (bool, bool, bool, error) {
-	normalized := strings.ToLower(strings.TrimSpace(value))
-	if normalized == "alle" || normalized == "all" {
-		return true, true, true, nil
-	}
-	var nfo, mediaInfo, fileList bool
-	for _, part := range strings.FieldsFunc(normalized, func(r rune) bool {
-		return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
-	}) {
-		switch part {
-		case "nfo":
-			nfo = true
-		case "mediainfo":
-			mediaInfo = true
-		case "filelist":
-			fileList = true
-		case "":
-		default:
-			return false, false, false, fmt.Errorf("unbekannte Upload-Art %q (erlaubt: nfo, mediainfo, filelist)", part)
-		}
-	}
-	if !nfo && !mediaInfo && !fileList {
-		return false, false, false, errors.New("mindestens eine Upload-Art ist erforderlich")
-	}
-	return nfo, mediaInfo, fileList, nil
-}
-
-func uploadTypes(cfg *config.Config) string {
-	var values []string
-	if cfg.UploadNFO {
-		values = append(values, "nfo")
-	}
-	if cfg.UploadMediaInfo {
-		values = append(values, "mediainfo")
-	}
-	if cfg.UploadFileList {
-		values = append(values, "filelist")
-	}
-	return strings.Join(values, ",")
-}
-
 func validateMediaInfoPath(value string) error {
 	if value == "" {
 		return nil
@@ -782,16 +675,6 @@ func validateMediaInfoPath(value string) error {
 	}
 	if !info.Mode().IsRegular() {
 		return errors.New("keine reguläre Datei")
-	}
-	return nil
-}
-
-func validateKeyPath(value string) error {
-	if strings.TrimSpace(value) == "" {
-		return errors.New("der Pfad darf nicht leer sein")
-	}
-	if info, err := os.Stat(value); err == nil && info.IsDir() {
-		return errors.New("der Pfad ist ein Verzeichnis")
 	}
 	return nil
 }
