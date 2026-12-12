@@ -141,11 +141,11 @@ Download the archive and checksum directly from the [release page](https://githu
 
 ```bash
 mkdir -p /tmp/crowdnfo && cd /tmp/crowdnfo
-curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.1/SHA256SUMS
-curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.1/crowdnfo-cli_1.4.1_linux_amd64.tar.gz
+curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.2/SHA256SUMS
+curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.2/crowdnfo-cli_1.4.2_linux_amd64.tar.gz
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf crowdnfo-cli_1.4.1_linux_amd64.tar.gz
-sudo install -m 0755 crowdnfo-cli_1.4.1_linux_amd64/crowdnfo-cli /usr/local/bin/crowdnfo-cli
+tar -xzf crowdnfo-cli_1.4.2_linux_amd64.tar.gz
+sudo install -m 0755 crowdnfo-cli_1.4.2_linux_amd64/crowdnfo-cli /usr/local/bin/crowdnfo-cli
 crowdnfo-cli version
 ```
 
@@ -157,45 +157,62 @@ For ARM servers use `linux_arm64` and the matching version. Windows users unzip 
 
 ```bash
 # Update the version in cmd/crowdnfo-cli/main.go
-git tag v1.4.1
-git push origin v1.4.1
+git tag v1.4.2
+git push origin v1.4.2
 ```
 
-Tags containing `-` are prereleases and are not selected by the installer. The release title is `crowdnfo-cli v1.4.1`; assets contain the same version.
+Tags containing `-` are prereleases and are not selected by the installer. The release title is `crowdnfo-cli v1.4.2`; assets contain the same version.
 
 ## Docker
 
-The image uses a multi-stage build and contains neither Go nor source code in the final layer. It runs as unprivileged user `10001:10001`, uses `watch` as the default command and handles `SIGTERM` cleanly. Prebuilt images for `linux/amd64` and `linux/arm64` are published to the GitHub Container Registry (GHCR).
+The image uses a multi-stage build and contains neither Go nor source code in the final layer. It runs as unprivileged user `10001:10001` and handles `SIGTERM` cleanly. Prebuilt images for `linux/amd64` and `linux/arm64` are published to the GitHub Container Registry (GHCR).
 
-### Prebuilt image with Compose (server, no source code)
+Inside the container the tool behaves like the local CLI: without a command the start page appears and offers `setup` when no configuration exists; afterwards `scan`, `watch`, `dashboard` and `state` work with the same options. Configuration lives in `/config`, state and logs in `/data` – no `--config` is needed inside the container.
 
-No Go and no source code are required on the server:
+### Use the prebuilt image (no source code)
+
+With Compose (recommended):
 
 ```bash
 mkdir -p config media
 curl -fsSL -o docker-compose.yml https://raw.githubusercontent.com/M4TZ3-op/CrowdNFO-cli/main/docker-compose.yml
-curl -fsSL -o config/config.json https://raw.githubusercontent.com/M4TZ3-op/CrowdNFO-cli/main/config.docker.example.json
 
-# enter the API key without leaving it in the shell history
-read -rsp 'CrowdNFO API key: ' CROWDNFO_KEY && printf '%s' "$CROWDNFO_KEY" | sudo tee config/api-key.txt >/dev/null
-unset CROWDNFO_KEY
+# point ./media in docker-compose.yml at your real download folder,
+# for example /srv/downloads:/media:ro
+sudo chown -R 10001:10001 config   # /config must be writable so setup can save
 
-sudo chown -R 10001:10001 config
-sudo chmod 600 config/config.json config/api-key.txt
-```
-
-`config/config.json` uses `/media` as scan folder and writes state, status and log to `/data`. Point `./media:/media:ro` in `docker-compose.yml` at your real download folder, for example `/srv/downloads:/media:ro`.
-
-Check the configuration or run the interactive setup inside the container:
-
-```bash
-docker compose run --rm setup
-```
-
-Start and inspect:
-
-```bash
 docker compose pull
+docker compose run --rm crowdnfo-cli start          # start page, offers setup
+docker compose run --rm crowdnfo-cli setup          # API key, scan folders, upload types
+docker compose run --rm crowdnfo-cli scan --dry-run # check what would be uploaded
+docker compose run --rm crowdnfo-cli dashboard
+```
+
+Without Compose, directly as a CLI replacement:
+
+```bash
+docker run -it --rm \
+  --name crowdnfo-cli \
+  -v "$PWD/config:/config" \
+  -v /srv/downloads:/media:ro \
+  -v crowdnfo-data:/data \
+  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.2
+```
+
+Without a command the start page appears; if the configuration is missing, setup is offered. Individual commands work exactly like locally:
+
+```bash
+docker run -it --rm -v "$PWD/config:/config" -v /srv/downloads:/media:ro -v crowdnfo-data:/data \
+  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.2 setup
+docker run --rm -v "$PWD/config:/config" -v /srv/downloads:/media:ro -v crowdnfo-data:/data \
+  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.2 scan --dry-run
+docker run --rm -v "$PWD/config:/config" -v /srv/downloads:/media:ro -v crowdnfo-data:/data \
+  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.2 dashboard
+```
+
+Continuous operation with Compose:
+
+```bash
 docker compose up -d
 docker compose ps
 docker compose logs -f
@@ -208,7 +225,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Image tags: `1.4.1` (exact), `1.4` (patch updates, the default in the Compose file) and `latest` (newest stable release). Prereleases only receive their own tag. For reproducible installs pin the exact tag or digest: `CROWDNFO_IMAGE=ghcr.io/m4tz3-op/crowdnfo-cli@sha256:…`.
+Image tags: `1.4.2` (exact), `1.4` (patch updates, the default in the Compose file) and `latest` (newest stable release). Prereleases only receive their own tag. For reproducible installs pin the exact tag or digest: `CROWDNFO_IMAGE=ghcr.io/m4tz3-op/crowdnfo-cli@sha256:…`.
 
 ### Build your own image
 
@@ -218,15 +235,11 @@ docker run --rm crowdnfo-cli:local version
 docker run --rm --env CROWDNFO_LANG=en crowdnfo-cli:local --help
 ```
 
-For persistent operation, mount configuration read-only at `/config`, scan folders read-only at `/media`, and a writable volume at `/data`:
+Continuous operation with `docker run`: configuration and key in `/config`, scan folders read-only in `/media`, state and logs in `/data`:
 
 ```bash
 mkdir -p config media
-cp config.docker.example.json config/config.json
-# edit config/config.json: /media as scan folder, /data for state/logs
-printf '%s\n' 'YOUR-API-KEY' | sudo tee config/api-key.txt >/dev/null
-sudo chown 10001:10001 config/config.json config/api-key.txt
-sudo chmod 0600 config/config.json config/api-key.txt
+sudo chown -R 10001:10001 config
 
 docker run -d --name crowdnfo-cli \
   --restart unless-stopped \
@@ -235,38 +248,37 @@ docker run -d --name crowdnfo-cli \
   --user 10001:10001 \
   --cap-drop ALL \
   --security-opt no-new-privileges \
-  --env CROWDNFO_LANG=de \
-  --volume "$PWD/config:/config:ro" \
+  --volume "$PWD/config:/config" \
   --volume /srv/downloads:/media:ro \
   --volume crowdnfo-data:/data \
-  crowdnfo-cli:local watch --config /config/config.json
+  crowdnfo-cli:local watch
 ```
 
 Or build with Compose from source (`docker-compose.build.yml`):
 
 ```bash
-cp config.docker.example.json config/config.json
-# create config/api-key.txt with the real key and mode 0600
+docker compose -f docker-compose.build.yml build
+docker compose -f docker-compose.build.yml run --rm crowdnfo-cli setup
 docker compose -f docker-compose.build.yml up -d --build
 docker compose -f docker-compose.build.yml logs -f
 ```
 
 For servers without source code, use `docker-compose.yml` with the prebuilt GHCR image (see above).
 
-`config.docker.example.json` uses `/config/api-key.txt`, `/data/state.json`, `/data/status.json` and `/data/crowdnfo-cli.log`. Secrets are never baked into the image, Dockerfile or Compose file; the key is read from a read-only mounted file or `CROWDNFO_API_KEY`. Scan folders are never written. The named volume `crowdnfo-data` keeps state, status and logs across container restarts.
+`config.docker.example.json` uses `/config/api-key.txt`, `/data/state.json`, `/data/status.json` and `/data/crowdnfo-cli.log`. Secrets are never baked into the image, Dockerfile or Compose file; the key is read from a protected file in `/config` or `CROWDNFO_API_KEY`. Scan folders are never written. The named volume `crowdnfo-data` keeps state, status and logs across container restarts.
 
-The container runs `watch --config /config/config.json` by default. Other commands override the command:
+The image sets `CROWDNFO_CLI_CONFIG=/config/config.json`, so every command without `--config` uses the container configuration. A different path still works:
 
 ```bash
 docker run --rm --env CROWDNFO_LANG=en \
-  --volume "$PWD/config:/config:ro" \
+  --volume "$PWD/config:/config" \
   --volume /srv/downloads:/media:ro \
-  crowdnfo-cli:local scan --config /config/config.json --dry-run
+  crowdnfo-cli:local scan --dry-run --config /config/config.json
 ```
 
 Notes:
 
-- `config/config.json` and `config/api-key.txt` must be readable by UID/GID `10001` (`0600` files, `0755` directory).
+- `config/` must be **writable** by UID/GID `10001` so `setup` can create the configuration and key file; `config/api-key.txt` itself stays `0600`.
 - The container user needs read access to mounted scan folders; the container changes no permissions.
 - `docker compose down` keeps the named volume; `docker compose down -v` deletes state and logs and should be used deliberately.
 - MediaInfo CLI is included in the image. Custom paths can be configured.

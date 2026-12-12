@@ -26,11 +26,14 @@ COPY --from=build /out/crowdnfo-cli /usr/local/bin/crowdnfo-cli
 WORKDIR /data
 USER 10001:10001
 
-# Configuration and the API key are mounted read-only; state and logs live in /data.
+# Configuration and API key live in /config, state and logs in /data.
+# Both paths are used when no explicit --config is given, so the container
+# behaves like the regular CLI: no command shows the start page, then setup,
+# scan, watch, dashboard and state work the same way.
+ENV CROWDNFO_CLI_CONFIG=/config/config.json
 VOLUME ["/data"]
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["/usr/local/bin/crowdnfo-cli", "version"]
 
 ENTRYPOINT ["/usr/local/bin/crowdnfo-cli"]
-CMD ["watch", "--config", "/config/config.json"]

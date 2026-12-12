@@ -1,7 +1,14 @@
 # Betrieb mit dem fertigen Image von GitHub Container Registry.
-# Kein Quellcode und kein Go auf dem Server nötig:
+# Kein Quellcode und kein Go auf dem Server nötig.
 #
+# Einmalig wie mit der normalen CLI arbeiten:
 #   docker compose pull
+#   docker compose run --rm crowdnfo-cli start      # Übersicht, bietet setup an
+#   docker compose run --rm crowdnfo-cli setup
+#   docker compose run --rm crowdnfo-cli scan --dry-run
+#   docker compose run --rm crowdnfo-cli dashboard
+#
+# Dauerbetrieb:
 #   docker compose up -d
 #   docker compose logs -f
 #
@@ -17,7 +24,7 @@ services:
     environment:
       CROWDNFO_LANG: "${CROWDNFO_LANG:-}"
     volumes:
-      - ./config:/config:ro
+      - ./config:/config
       - ./media:/media:ro
       - crowdnfo-data:/data
     tmpfs:
@@ -28,25 +35,6 @@ services:
     cap_drop:
       - ALL
     command: ["watch", "--config", "/config/config.json"]
-
-  # Einmalige Einrichtung im Container: docker compose run --rm setup
-  setup:
-    profiles: ["setup"]
-    image: ${CROWDNFO_IMAGE:-ghcr.io/m4tz3-op/crowdnfo-cli:1.4}
-    init: true
-    read_only: true
-    user: "10001:10001"
-    stdin_open: true
-    tty: true
-    volumes:
-      - ./config:/config
-    tmpfs:
-      - /tmp:size=16m,noexec,nosuid,nodev
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    command: ["setup", "--config", "/config/config.json"]
 
 volumes:
   crowdnfo-data:

@@ -1,7 +1,9 @@
 # Lokales Bauen aus dem Quellcode (Entwicklung und eigene Images).
 #
-#   docker compose -f docker-compose.build.yml up -d --build
-#   docker compose -f docker-compose.build.yml logs -f
+#   docker compose -f docker-compose.build.yml build
+#   docker compose -f docker-compose.build.yml run --rm crowdnfo-cli start
+#   docker compose -f docker-compose.build.yml run --rm crowdnfo-cli setup
+#   docker compose -f docker-compose.build.yml up -d --build     # Dauerbetrieb
 #
 # Für den Serverbetrieb ohne Quellcode: docker-compose.yml mit dem fertigen Image.
 
@@ -21,7 +23,7 @@ services:
     environment:
       CROWDNFO_LANG: "${CROWDNFO_LANG:-}"
     volumes:
-      - ./config:/config:ro
+      - ./config:/config
       - ./media:/media:ro
       - crowdnfo-data:/data
     tmpfs:
@@ -32,32 +34,6 @@ services:
     cap_drop:
       - ALL
     command: ["watch", "--config", "/config/config.json"]
-
-  # Einmalige Einrichtung im Container:
-  #   docker compose -f docker-compose.build.yml run --rm setup
-  setup:
-    profiles: ["setup"]
-    build:
-      context: .
-      args:
-        VERSION: ${CROWDNFO_VERSION:-dev}
-        COMMIT: ${CROWDNFO_COMMIT:-local}
-        BUILD_TIME: ${CROWDNFO_BUILD_TIME:-local}
-    image: ${CROWDNFO_IMAGE:-crowdnfo-cli:local}
-    init: true
-    read_only: true
-    user: "10001:10001"
-    stdin_open: true
-    tty: true
-    volumes:
-      - ./config:/config
-    tmpfs:
-      - /tmp:size=16m,noexec,nosuid,nodev
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    command: ["setup", "--config", "/config/config.json"]
 
 volumes:
   crowdnfo-data:
