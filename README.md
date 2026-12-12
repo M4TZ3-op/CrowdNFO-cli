@@ -11,6 +11,8 @@ CLI-Tool, das Release-NFOs in konfigurierten Ordnern findet und NFO, MediaInfo u
 
 ## Schnellstart
 
+Für einen Linux-Server ohne Go/Compiler: siehe [Installation mit fertigen Binaries](#installation-mit-fertigen-binaries). Die folgenden Schritte bauen aus dem Quellcode und sind für Entwicklung bzw. manuelle Installation gedacht.
+
 ```bash
 # bauen (Go 1.22 oder neuer)
 go build -o crowdnfo-cli ./cmd/crowdnfo-cli
@@ -70,49 +72,112 @@ Cross-Compile für Linux:
 GOOS=linux GOARCH=amd64 go build -trimpath -o crowdnfo-cli ./cmd/crowdnfo-cli
 ```
 
-## Fertige Binaries über GitHub Releases
+## Installation mit fertigen Binaries
 
-Der Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) baut bei einem Tag `v*` automatisch ausführbare Binaries und hängt sie an ein GitHub-Release. Auf dem Server wird dafür **kein Go und kein Build-Tool** benötigt.
+Fertige Downloads gibt es unter **https://github.com/M4TZ3-op/CrowdNFO-cli/releases**. Auf dem Server werden weder Go noch ein Compiler noch der Quellcode benötigt.
 
-Gebaut werden:
+Unterstützt werden:
 
-- Linux `amd64` und `arm64`
-- Windows `amd64` (`.exe` im ZIP)
-- macOS `amd64` und `arm64`
+| Plattform | Architektur | Installation |
+|---|---|---|
+| Linux | `amd64` (`x86_64`) | Ein-Befehl-Installer oder manuell |
+| Linux | `arm64` (`aarch64`) | Ein-Befehl-Installer oder manuell |
+| Windows | `amd64` | manuell (`.exe` im ZIP) |
+| macOS | `amd64`, `arm64` | manuell |
 
-Jedes Archiv enthält das Binary, `README.md`, `config.example.json` und die Deployment-Dateien. Zusätzlich wird `SHA256SUMS` veröffentlicht. Vor dem Build laufen `gofmt`, `go vet` und `go test ./...`.
+Jedes Release enthält versionierte Archive, `SHA256SUMS` und `install.sh`. Die Binaries enthalten Version, Commit und Build-Zeit; `crowdnfo-cli version` zeigt sie an.
 
-Release auslösen:
+### Ein-Befehl-Installation auf Linux
 
 ```bash
-# Versionsnummer in cmd/crowdnfo-cli/main.go prüfen/anpassen, dann:
-git tag v1.2.0
-git push origin v1.2.0
+curl -fsSL https://raw.githubusercontent.com/M4TZ3-op/CrowdNFO-cli/main/install.sh | sudo bash
 ```
 
-Danach unter **Actions → Release** den Lauf beobachten. Bei Erfolg liegt das Release unter **Releases**. Der Tag muss mit der gewünschten Version übereinstimmen; der Workflow leitet den Dateinamen aus dem Tag ab.
+Das Skript erkennt Linux und `amd64`/`arm64`, lädt die neueste **stabile** Version (keine Pre-Releases), prüft die SHA-256-Prüfsumme und bricht bei Abweichungen ab. Danach:
 
-Auf einem Linux-Server (amd64) herunterladen und installieren:
+- installiert es das Binary nach `/usr/local/bin/crowdnfo-cli`,
+- legt den nicht privilegierten Benutzer `crowdnfo` an,
+- startet bei fehlender Konfiguration den vorhandenen Einrichtungsassistenten,
+- richtet den systemd-Dienst `crowdnfo-cli` für `watch` ein und startet ihn,
+- zeigt Version, Dienststatus, letzte Logs und die wichtigsten Befehle.
+
+Das Repository ist derzeit privat. Deshalb funktioniert die Raw-URL nur nach Anmeldung. Für die Ein-Befehl-Variante mit GitHub CLI:
 
 ```bash
-VERSION=1.2.0
-curl -fLO "https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v${VERSION}/crowdnfo-cli_${VERSION}_linux_amd64.tar.gz"
-curl -fLO "https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v${VERSION}/SHA256SUMS"
+gh auth login
+export GITHUB_TOKEN="$(gh auth token)"
+gh api repos/M4TZ3-op/CrowdNFO-cli/contents/install.sh --jq .content \
+  | base64 -d | sudo -E bash
+```
+
+Alternativ `install.sh` im Browser herunterladen und mit gesetztem `GITHUB_TOKEN` als root ausführen:
+
+```bash
+sudo GITHUB_TOKEN="$(gh auth token)" bash ./install.sh
+```
+
+Bei einem öffentlichen Repository genügt der einfache `curl`-Befehl. Der Installer benötigt für ein privates Repository ein Token mit Lesezugriff auf Releases (`GITHUB_TOKEN` oder `GH_TOKEN`).
+
+### Konfiguration, API-Key und State
+
+- Eine vorhandene Konfiguration unter `/etc/crowdnfo-cli/config.json` wird **unverändert** verwendet.
+- Neuinstallationen legen die Konfiguration unter `/var/lib/crowdnfo-cli/config.json` ab und verlinken sie nach `/etc/crowdnfo-cli/config.json`. API-Key-Datei, State und Logs liegen dann im service-eigenen `/var/lib/crowdnfo-cli`.
+- Vorhandene API-Key-Dateien, `state_file`, `status_file` und Logs werden weder überschrieben noch gelöscht.
+- Der Installer führt keine unbemerkten Hintergrund-Updates aus.
+
+### systemd-Bedienung
+
+```bash
+sudo systemctl status crowdnfo-cli
+sudo journalctl -u crowdnfo-cli -f
+sudo systemctl restart crowdnfo-cli
+crowdnfo-cli dashboard --config /etc/crowdnfo-cli/config.json
+sudo -u crowdnfo /usr/local/bin/crowdnfo-cli setup \
+  --config /var/lib/crowdnfo-cli/config.json
+```
+
+Der Dienst läuft als Benutzer/Gruppe `crowdnfo`, nicht als root. Die Scan-Ordner müssen für diesen Benutzer lesbar sein.
+
+### Update
+
+Einfach denselben Installer erneut ausführen:
+
+```bash
+export GITHUB_TOKEN="$(gh auth token)"   # nur bei privatem Repository
+gh api repos/M4TZ3-op/CrowdNFO-cli/contents/install.sh --jq .content \
+  | base64 -d | sudo -E bash
+```
+
+Der Installer lädt die neueste stabile Version, prüft die Prüfsumme, stoppt den Dienst kontrolliert, ersetzt Binary und Unit und startet den Dienst wieder. Schlägt Download, Prüfsummenprüfung, Binary-Installation oder Dienststart fehl, wird das vorherige Binary wiederhergestellt. Konfiguration, API-Key, State und Logs bleiben erhalten.
+
+### Manueller Download
+
+Falls der Installer nicht verwendet werden soll:
+
+```bash
+gh auth login
+mkdir -p /tmp/crowdnfo && cd /tmp/crowdnfo
+gh release download -R M4TZ3-op/CrowdNFO-cli --pattern '*linux_amd64*'
+gh release download -R M4TZ3-op/CrowdNFO-cli --pattern 'SHA256SUMS'
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf "crowdnfo-cli_${VERSION}_linux_amd64.tar.gz"
-sudo install -m 0755 "crowdnfo-cli_${VERSION}_linux_amd64/crowdnfo-cli" /usr/local/bin/crowdnfo-cli
+tar -xzf crowdnfo-cli_*_linux_amd64.tar.gz
+sudo install -m 0755 crowdnfo-cli_*_linux_amd64/crowdnfo-cli /usr/local/bin/crowdnfo-cli
 crowdnfo-cli version
 ```
 
-Alternativ mit GitHub CLI:
+Für ARM-Server `linux_arm64` verwenden. Windows-Nutzer entpacken das ZIP und starten `crowdnfo-cli.exe`. Die Einrichtung (`crowdnfo-cli setup`) und der API-Key erfolgen weiterhin lokal auf dem Zielsystem; der Key ist nicht im Binary enthalten.
+
+### Release-Workflow
+
+Der Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) baut bei einem Tag `v*` automatisch die Binaries, führt `gofmt`, `go vet` und `go test ./...` aus und veröffentlicht Archive plus `SHA256SUMS`. Version, Commit und Build-Zeit werden per `-ldflags` eingebettet:
 
 ```bash
-gh release download v1.2.0 -R M4TZ3-op/CrowdNFO-cli --pattern '*linux_amd64*'
+# Version in cmd/crowdnfo-cli/main.go anpassen
+git tag v1.2.1
+git push origin v1.2.1
 ```
 
-Ist das Repository privat, liefert der direkte `curl`-Link ohne Anmeldung `404`. Dann auf dem Server `gh auth login` ausführen und `gh release download` verwenden oder die Datei im Browser über **Releases** herunterladen. Öffentliche Repositories können den `curl`-Link direkt nutzen.
-
-Für ARM-Server `linux_arm64` verwenden. Windows: das ZIP entpacken und `crowdnfo-cli.exe` starten. Die Einrichtung (`crowdnfo-cli setup`) und der API-Key erfolgen weiterhin lokal auf dem Zielsystem; der Key ist nicht im Binary enthalten.
+Tags mit `-` (z. B. `v1.2.1-rc1`) werden als Pre-Release markiert und vom Installer nicht als „latest“ gewählt. Der Release-Titel lautet `crowdnfo-cli v1.2.1`; die Assets enthalten dieselbe Versionsnummer.
 
 Falls der Release-Schritt mit fehlenden Rechten abbricht: Im Repository unter **Settings → Actions → General → Workflow permissions** „Read and write permissions“ erlauben. Der Workflow fordert bereits `contents: write` an.
 
@@ -145,6 +210,8 @@ Befehle:
 | `--verbose` | Debug-Logging |
 
 Exit-Codes: `0` = Lauf ohne Fehler, `1` = fehlgeschlagene Uploads, ausstehende Wiederholungen (Backoff) bzw. nicht erreichbarer Scan-Ordner, `2` = Nutzungs-/Konfigurationsfehler, `3` = Authentifizierungsfehler (API-Key). Ein Lauf mit fehlgeschlagenen Uploads oder ausstehenden Wiederholungen meldet nie „OK“. `setup` endet bei Abbruch mit `0`, bei fehlenden Pflichtangaben im nicht-interaktiven Modus mit `2`; `dashboard` liefert bei Lesefehlern `1`, bei Konfigurationsfehlern `2`.
+
+`crowdnfo-cli version` zeigt die eingebettete Version sowie Commit und Build-Zeit der CI-Binaries, z. B. `crowdnfo-cli 1.2.1 (commit abc1234, built 2026-12-12T13:00:00Z)`.
 
 `crowdnfo-cli state list` zeigt pro Release-Ordner die gespeicherten Artefakte (NFO, MediaInfo, FileList) mit Ergebnis, Zeitstempel und Fingerprint-Präfix, dazu offene Fehler mit nächstem Versuch und den Hash-Cache. `state list --json` liefert denselben Inhalt maschinenlesbar.
 
@@ -439,6 +506,8 @@ Parallel-Läufe verhindert ein Lockfile `<state_file>.lock` mit PID und Heartbea
 SIGINT/SIGTERM beenden den Watch-Modus sauber: Das laufende Release wird abgeschlossen, der Status ist bereits nach jedem Artefakt persistiert, die letzte Zusammenfassung wird ausgegeben.
 
 ## Hintergrundbetrieb unter Linux (systemd, empfohlen)
+
+Der Ein-Befehl-Installer aus dem Abschnitt [Installation mit fertigen Binaries](#installation-mit-fertigen-binaries) übernimmt Benutzer, Verzeichnisse, systemd-Unit und Start automatisch. Die folgenden Schritte sind die manuelle Variante.
 
 ```bash
 sudo useradd --system --home /var/lib/crowdnfo-cli --shell /usr/sbin/nologin crowdnfo

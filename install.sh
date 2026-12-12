@@ -1,0 +1,612 @@
+#!/usr/bin/env bash
+#
+# crowdnfo-cli installer for Linux.
+#
+# Downloads the latest stable prebuilt release from GitHub, verifies its
+# SHA-256 checksum and installs the binary plus a systemd watcher service.
+# Configuration, API keys, state and logs are never removed or overwritten.
+#
+# Public repository:
+#   curl -fsSL https://raw.githubusercontent.com/M4TZ3-op/CrowdNFO-cli/main/install.sh | sudo bash
+#
+# Private repository:
+#   export GITHUB_TOKEN="$(gh auth token)"
+#   gh api repos/M4TZ3-op/CrowdNFO-cli/contents/install.sh --jq .content \
+#     | base64 -d | sudo -E bash
+
+set -euo pipefail
+
+REPO_OWNER="${CROWDNFO_REPO_OWNER:-M4TZ3-op}"
+REPO_NAME="${CROWDNFO_REPO_NAME:-CrowdNFO-cli}"
+API_BASE="${CROWDNFO_API_BASE:-https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}}"
+BIN_PATH="${CROWDNFO_BIN_PATH:-/usr/local/bin/crowdnfo-cli}"
+CONFIG_DIR="${CROWDNFO_CONFIG_DIR:-/etc/crowdnfo-cli}"
+STATE_DIR="${CROWDNFO_STATE_DIR:-/var/lib/crowdnfo-cli}"
+CONFIG_PATH="${CONFIG_DIR}/config.json"
+STATE_CONFIG="${STATE_DIR}/config.json"
+SERVICE_NAME="${CROWDNFO_SERVICE_NAME:-crowdnfo-cli}"
+SERVICE_FILE="${CROWDNFO_SERVICE_FILE:-/etc/systemd/system/${SERVICE_NAME}.service}"
+SERVICE_USER="${CROWDNFO_SERVICE_USER:-crowdnfo}"
+TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+
+TMP_DIR=""
+STAGED_BIN=""
+BIN_BACKUP=""
+UNIT_BACKUP=""
+ACTIVE_CONFIG=""
+SERVICE_WAS_ACTIVE=0
+VERSION=""
+TAG=""
+
+usage() {
+	cat <<'EOF'
+Installiert die neueste stabile crowdnfo-cli-Version als vorkompiliertes
+Linux-Binary und richtet den systemd-Dienst für den Watch-Modus ein.
+
+Aufruf:
+  curl -fsSL https://raw.githubusercontent.com/M4TZ3-op/CrowdNFO-cli/main/install.sh | sudo bash
+
+Das Skript muss als root laufen. Ein vorhandenes Setup unter
+/etc/crowdnfo-cli/config.json wird unverändert weiterverwendet. Neue
+Installationen legen die Konfiguration unter /var/lib/crowdnfo-cli/config.json
+ab und verlinken sie nach /etc/crowdnfo-cli/config.json.
+
+Umgebungsvariablen:
+  GITHUB_TOKEN / GH_TOKEN   Token mit Lesezugriff auf Releases (privates Repo)
+  CROWDNFO_BIN_PATH         Ziel-Binary (Standard: /usr/local/bin/crowdnfo-cli)
+  CROWDNFO_CONFIG_DIR       Konfigurationsverzeichnis (Standard: /etc/crowdnfo-cli)
+  CROWDNFO_STATE_DIR        State-/Konfigurationsverzeichnis (Standard: /var/lib/crowdnfo-cli)
+EOF
+}
+
+die() {
+	printf 'Fehler: %s\n' "$*" >&2
+	exit 1
+}
+
+info() {
+	printf '==> %s\n' "$*"
+}
+
+warn() {
+	printf 'Warnung: %s\n' "$*" >&2
+}
+
+require_root() {
+	[ "$(id -u)" -eq 0 ] || die "Bitte als root ausführen: curl ... | sudo bash"
+}
+
+require_cmd() {
+	command -v "$1" >/dev/null 2>&1 || die "Benötigtes Programm '$1' fehlt."
+}
+
+detect_os() {
+	case "${1:-$(uname -s)}" in
+	Linux) printf 'linux\n' ;;
+	*) return 1 ;;
+	esac
+}
+
+detect_arch() {
+	case "${1:-$(uname -m)}" in
+	x86_64 | amd64) printf 'amd64\n' ;;
+	aarch64 | arm64) printf 'arm64\n' ;;
+	*) return 1 ;;
+	esac
+}
+
+tag_version() {
+	printf '%s\n' "${1#v}"
+}
+
+is_stable_tag() {
+	[[ "${1:-}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]
+}
+
+asset_name() {
+	local version="$1" arch="$2"
+	printf 'crowdnfo-cli_%s_linux_%s.tar.gz\n' "$version" "$arch"
+}
+
+json_string() {
+	local json="$1" key="$2"
+	printf '%s' "$json" |
+		sed -n "s/.*\"${key}\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p" |
+		head -n1
+}
+
+asset_api_url() {
+	local json="$1" name="$2"
+	printf '%s' "$json" |
+		grep -o "\"url\":\"[^\"]*/releases/assets/[0-9]*\",\"id\":[0-9]*,\"node_id\":\"[^\"]*\",\"name\":\"${name}\"" |
+		head -n1 |
+		sed -n 's/^"url":"\([^"]*\)".*/\1/p'
+}
+
+available_assets() {
+	local json="$1"
+	printf '%s' "$json" |
+		grep -o '"name":"[^"]*"' |
+		sed 's/^"name":"//; s/"$//' |
+		awk 'BEGIN { ors="" } { if (n++) printf ", "; printf "%s", $0; } END { printf "\n" }'
+}
+
+sha256_of() {
+	local file="$1"
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$file" | awk '{print $1}'
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "$file" | awk '{print $1}'
+	elif command -v openssl >/dev/null 2>&1; then
+		openssl dgst -sha256 "$file" | awk '{print $NF}'
+	else
+		return 1
+	fi
+}
+
+verify_checksum() {
+	local file="$1" sums="$2" name="$3" expected actual
+	if [ ! -f "$file" ]; then
+		warn "Download fehlt: $file"
+		return 1
+	fi
+	if [ ! -f "$sums" ]; then
+		warn "Prüfsummendatei fehlt: $sums"
+		return 1
+	fi
+	expected=$(awk -v n="$name" '$2 == n || $2 == "./" n { print $1; exit }' "$sums")
+	if [ -z "$expected" ]; then
+		warn "Keine Prüfsumme für '$name' in $sums gefunden."
+		return 1
+	fi
+	if ! printf '%s' "$expected" | grep -Eq '^[0-9a-fA-F]{64}$'; then
+		warn "Ungültige Prüfsumme für '$name': $expected"
+		return 1
+	fi
+	actual=$(sha256_of "$file") || {
+		warn "SHA-256 kann nicht berechnet werden (sha256sum, shasum oder openssl fehlt)."
+		return 1
+	}
+	if [ "$(printf '%s' "$actual" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')" ]; then
+		warn "Prüfsumme für '$name' stimmt nicht."
+		warn "  erwartet: $expected"
+		warn "  erhalten: $actual"
+		return 1
+	fi
+	return 0
+}
+
+CURL_ARGS=(-fsSL --retry 3 --retry-delay 2 -H "User-Agent: crowdnfo-cli-installer")
+if [ -n "$TOKEN" ]; then
+	CURL_ARGS+=(-H "Authorization: Bearer ${TOKEN}")
+fi
+
+fetch() {
+	curl "${CURL_ARGS[@]}" "$@"
+}
+
+download_asset() {
+	local release_json="$1" name="$2" dest="$3" url
+	if [ -n "$TOKEN" ]; then
+		url=$(asset_api_url "$release_json" "$name")
+		if [ -z "$url" ]; then
+			warn "Asset '$name' wurde im Release $TAG nicht gefunden."
+			local names
+			names=$(available_assets "$release_json")
+			[ -n "$names" ] && warn "Verfügbare Assets: $names"
+			return 1
+		fi
+		fetch -H "Accept: application/octet-stream" -o "$dest" "$url"
+	else
+		url="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${TAG}/${name}"
+		fetch -o "$dest" "$url"
+	fi
+}
+
+find_existing_config() {
+	if [ -f "$CONFIG_PATH" ]; then
+		printf '%s\n' "$CONFIG_PATH"
+		return 0
+	fi
+	if [ -f "$STATE_CONFIG" ]; then
+		printf '%s\n' "$STATE_CONFIG"
+		return 0
+	fi
+	return 1
+}
+
+ensure_service_user() {
+	if id -u "$SERVICE_USER" >/dev/null 2>&1; then
+		return 0
+	fi
+	if command -v useradd >/dev/null 2>&1; then
+		useradd --system --home "$STATE_DIR" --shell /usr/sbin/nologin "$SERVICE_USER" ||
+			die "Benutzer '$SERVICE_USER' konnte nicht angelegt werden."
+	elif command -v adduser >/dev/null 2>&1; then
+		adduser -S -H -h "$STATE_DIR" -s /usr/sbin/nologin "$SERVICE_USER" ||
+			die "Benutzer '$SERVICE_USER' konnte nicht angelegt werden."
+	else
+		die "useradd/adduser fehlt; Benutzer '$SERVICE_USER' kann nicht angelegt werden."
+	fi
+}
+
+ensure_dirs() {
+	install -d -m 0755 "$CONFIG_DIR" || die "Konfigurationsverzeichnis $CONFIG_DIR kann nicht angelegt werden."
+	if [ ! -d "$STATE_DIR" ]; then
+		install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_USER" "$STATE_DIR" ||
+			die "State-Verzeichnis $STATE_DIR kann nicht angelegt werden."
+	fi
+}
+
+run_as_user() {
+	if command -v runuser >/dev/null 2>&1; then
+		runuser -u "$SERVICE_USER" -- "$@"
+	elif command -v sudo >/dev/null 2>&1; then
+		sudo -u "$SERVICE_USER" -- "$@"
+	else
+		die "runuser/sudo fehlt; Setup kann nicht als '$SERVICE_USER' ausgeführt werden."
+	fi
+}
+
+ensure_config() {
+	local binary="$1" existing
+	if existing=$(find_existing_config); then
+		ACTIVE_CONFIG="$existing"
+		info "Bestehende Konfiguration bleibt unverändert: $ACTIVE_CONFIG"
+	else
+		info "Keine Konfiguration gefunden; starte die Einrichtung."
+		if [ ! -r /dev/tty ] || [ ! -w /dev/tty ]; then
+			die "Keine interaktive Konsole verfügbar. Führe die Einrichtung manuell aus: sudo -u $SERVICE_USER $binary setup --config $STATE_CONFIG"
+		fi
+		run_as_user "$binary" setup --config "$STATE_CONFIG" </dev/tty >/dev/tty ||
+			die "Einrichtung wurde abgebrochen oder ist fehlgeschlagen."
+		if [ ! -f "$STATE_CONFIG" ]; then
+			die "Die Einrichtung hat keine Konfiguration erzeugt."
+		fi
+		ACTIVE_CONFIG="$STATE_CONFIG"
+	fi
+
+	if [ "$ACTIVE_CONFIG" = "$STATE_CONFIG" ]; then
+		if [ -L "$CONFIG_PATH" ] && [ ! -e "$CONFIG_PATH" ]; then
+			rm -f "$CONFIG_PATH"
+		fi
+		if [ ! -e "$CONFIG_PATH" ]; then
+			ln -s "$STATE_CONFIG" "$CONFIG_PATH" || die "Konfigurations-Symlink $CONFIG_PATH kann nicht erstellt werden."
+		fi
+	fi
+}
+
+stage_binary() {
+	local source="$1" reported
+	[ -f "$source" ] || die "Binary im Release-Archiv fehlt: $source"
+	[ -x "$source" ] || die "Binary im Release-Archiv ist nicht ausführbar: $source"
+	reported=$("$source" version 2>/dev/null | head -n1) ||
+		die "Das neue Binary lässt sich nicht ausführen (falsche Architektur?)."
+	case "$reported" in
+	"crowdnfo-cli ${VERSION}"*) ;;
+	*) die "Versionsprüfung fehlgeschlagen: Binary meldet '$reported', erwartet 'crowdnfo-cli $VERSION'." ;;
+	esac
+	install -d -m 0755 "$(dirname "$BIN_PATH")" || die "Zielverzeichnis für $BIN_PATH kann nicht angelegt werden."
+	STAGED_BIN="${BIN_PATH}.new.$$"
+	install -m 0755 "$source" "$STAGED_BIN" || die "Neues Binary kann nicht bereitgestellt werden."
+}
+
+replace_binary() {
+	local old="$1" staged="$2"
+	BIN_BACKUP=""
+	if [ -f "$old" ]; then
+		BIN_BACKUP="${old}.previous.$$"
+		cp -p "$old" "$BIN_BACKUP" || return 1
+	fi
+	if ! mv -f "$staged" "$old"; then
+		if [ -n "$BIN_BACKUP" ] && [ -f "$BIN_BACKUP" ]; then
+			mv -f "$BIN_BACKUP" "$old" || true
+		fi
+		return 1
+	fi
+	return 0
+}
+
+install_unit() {
+	local unit="$1"
+	[ -f "$unit" ] || return 1
+	UNIT_BACKUP=""
+	if [ -f "$SERVICE_FILE" ]; then
+		UNIT_BACKUP="${TMP_DIR}/service.previous"
+		cp -p "$SERVICE_FILE" "$UNIT_BACKUP" || return 1
+	fi
+	install -m 0644 "$unit" "$SERVICE_FILE" || return 1
+	return 0
+}
+
+restore_unit() {
+	if [ -n "$UNIT_BACKUP" ] && [ -f "$UNIT_BACKUP" ]; then
+		install -m 0644 "$UNIT_BACKUP" "$SERVICE_FILE" || return 1
+	fi
+	return 0
+}
+
+start_service() {
+	systemctl daemon-reload || return 1
+	systemctl enable "$SERVICE_NAME" >/dev/null 2>&1 || return 1
+	systemctl restart "$SERVICE_NAME" || return 1
+	sleep 2
+	systemctl is-active --quiet "$SERVICE_NAME"
+}
+
+rollback() {
+	warn "Der Dienststart ist fehlgeschlagen; der vorherige Stand wird wiederhergestellt."
+	systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
+	if [ -n "$BIN_BACKUP" ] && [ -f "$BIN_BACKUP" ]; then
+		mv -f "$BIN_BACKUP" "$BIN_PATH" || warn "Vorheriges Binary konnte nicht wiederhergestellt werden: $BIN_BACKUP"
+	fi
+	restore_unit || warn "Vorherige systemd-Unit konnte nicht wiederhergestellt werden."
+	systemctl daemon-reload >/dev/null 2>&1 || true
+	if [ "$SERVICE_WAS_ACTIVE" -eq 1 ]; then
+		systemctl start "$SERVICE_NAME" >/dev/null 2>&1 || warn "Vorheriger Dienst konnte nicht erneut gestartet werden."
+	fi
+}
+
+show_logs() {
+	if command -v journalctl >/dev/null 2>&1; then
+		echo
+		info "Letzte Dienst-Logs:"
+		journalctl -u "$SERVICE_NAME" -n 20 --no-pager 2>&1 || true
+	fi
+}
+
+show_status() {
+	local display_config="$CONFIG_PATH"
+	if [ ! -e "$display_config" ]; then
+		display_config="$ACTIVE_CONFIG"
+	fi
+
+	echo
+	info "Installation abgeschlossen"
+	printf 'Version:          %s (%s)\n' "$VERSION" "$TAG"
+	printf 'Binary:           %s\n' "$BIN_PATH"
+	printf 'Konfiguration:    %s\n' "$display_config"
+	if [ -f "$STATE_CONFIG" ] && [ "$display_config" != "$STATE_CONFIG" ]; then
+		printf 'Konfigurationsziel: %s\n' "$STATE_CONFIG"
+	fi
+	printf 'Dienst:           %s\n' "$SERVICE_NAME"
+	if systemctl is-active --quiet "$SERVICE_NAME"; then
+		printf 'Dienststatus:     aktiv\n'
+	else
+		printf 'Dienststatus:     nicht aktiv\n'
+	fi
+	echo
+	"$BIN_PATH" version 2>&1 || true
+	echo
+	systemctl --no-pager --full status "$SERVICE_NAME" 2>&1 | sed -n '1,12p' || true
+	show_logs
+
+	cat <<EOF
+
+Bedienung:
+  sudo systemctl status $SERVICE_NAME
+  sudo journalctl -u $SERVICE_NAME -f
+  sudo systemctl restart $SERVICE_NAME
+  crowdnfo-cli dashboard --config $display_config
+  sudo -u $SERVICE_USER $BIN_PATH setup --config $ACTIVE_CONFIG
+
+Update auf die neueste stabile Version:
+  curl -fsSL https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/main/install.sh | sudo -E bash
+EOF
+}
+
+cleanup() {
+	if [ -n "${STAGED_BIN:-}" ] && [ -f "$STAGED_BIN" ]; then
+		rm -f "$STAGED_BIN"
+	fi
+	if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
+		rm -rf "$TMP_DIR"
+	fi
+}
+
+self_test() {
+	local failures=0 tmp
+	tmp=$(mktemp -d) || return 1
+
+	check_eq() {
+		local label="$1" got="$2" want="$3"
+		if [ "$got" != "$want" ]; then
+			printf 'FAIL: %s (got %q, want %q)\n' "$label" "$got" "$want"
+			failures=$((failures + 1))
+		else
+			printf 'ok: %s\n' "$label"
+		fi
+	}
+	check_true() {
+		local label="$1"
+		shift
+		if "$@" >/dev/null 2>&1; then
+			printf 'ok: %s\n' "$label"
+		else
+			printf 'FAIL: %s\n' "$label"
+			failures=$((failures + 1))
+		fi
+	}
+	check_false() {
+		local label="$1"
+		shift
+		if "$@" >/dev/null 2>&1; then
+			printf 'FAIL: %s\n' "$label"
+			failures=$((failures + 1))
+		else
+			printf 'ok: %s\n' "$label"
+		fi
+	}
+
+	check_eq "detect linux" "$(detect_os Linux)" "linux"
+	check_false "reject non-linux" detect_os Darwin
+	check_eq "detect amd64" "$(detect_arch x86_64)" "amd64"
+	check_eq "detect arm64" "$(detect_arch aarch64)" "arm64"
+	check_false "reject unknown architecture" detect_arch riscv64
+	check_eq "stable tag" "$(tag_version v1.2.3)" "1.2.3"
+	check_true "accept stable release tag" is_stable_tag v1.2.3
+	check_false "reject prerelease tag" is_stable_tag v1.2.3-rc1
+	check_eq "linux amd64 asset" "$(asset_name 1.2.3 amd64)" "crowdnfo-cli_1.2.3_linux_amd64.tar.gz"
+	check_eq "linux arm64 asset" "$(asset_name 1.2.3 arm64)" "crowdnfo-cli_1.2.3_linux_arm64.tar.gz"
+
+	fixture='{"tag_name":"v1.2.3","assets":[{"url":"https://api.github.com/repos/o/r/releases/assets/77","id":77,"node_id":"n","name":"crowdnfo-cli_1.2.3_linux_amd64.tar.gz"}]}'
+	check_eq "release tag from JSON" "$(json_string "$fixture" tag_name)" "v1.2.3"
+	check_eq "asset API URL from JSON" \
+		"$(asset_api_url "$fixture" "crowdnfo-cli_1.2.3_linux_amd64.tar.gz")" \
+		"https://api.github.com/repos/o/r/releases/assets/77"
+	check_eq "missing asset has no API URL" \
+		"$(asset_api_url "$fixture" "crowdnfo-cli_1.2.3_linux_arm64.tar.gz")" ""
+
+	printf 'payload' >"$tmp/asset.tar.gz"
+	expected=$(sha256_of "$tmp/asset.tar.gz")
+	printf '%s  ./asset.tar.gz\n' "$expected" >"$tmp/SHA256SUMS"
+	check_true "checksum matches" verify_checksum "$tmp/asset.tar.gz" "$tmp/SHA256SUMS" asset.tar.gz
+	printf '%064d  ./asset.tar.gz\n' 0 >"$tmp/BADSUMS"
+	check_false "checksum mismatch is rejected" verify_checksum "$tmp/asset.tar.gz" "$tmp/BADSUMS" asset.tar.gz
+	printf '%s  ./other.tar.gz\n' "$expected" >"$tmp/OTHERSUMS"
+	check_false "missing checksum entry is rejected" verify_checksum "$tmp/asset.tar.gz" "$tmp/OTHERSUMS" asset.tar.gz
+
+	printf 'old' >"$tmp/old-bin"
+	printf 'new' >"$tmp/new-bin"
+	chmod 0755 "$tmp/old-bin" "$tmp/new-bin"
+	(
+		BIN_BACKUP=""
+		replace_binary "$tmp/old-bin" "$tmp/new-bin"
+	) >/dev/null 2>&1
+	check_eq "update replaces binary" "$(cat "$tmp/old-bin")" "new"
+	printf 'old' >"$tmp/old-bin"
+	check_false "failed update is rejected" replace_binary "$tmp/old-bin" "$tmp/missing-bin"
+	check_eq "failed update keeps old binary" "$(cat "$tmp/old-bin")" "old"
+
+	printf '{"state_file":"state.json"}' >"$tmp/config.json"
+	printf 'state' >"$tmp/state.json"
+	if (
+		CONFIG_PATH="$tmp/config.json"
+		STATE_CONFIG="$tmp/other-config.json"
+		ACTIVE_CONFIG=$(find_existing_config)
+		[ "$ACTIVE_CONFIG" = "$tmp/config.json" ]
+	); then
+		printf 'ok: existing config is selected\n'
+	else
+		printf 'FAIL: existing config is selected\n'
+		failures=$((failures + 1))
+	fi
+	check_eq "existing config is unchanged" "$(cat "$tmp/config.json")" '{"state_file":"state.json"}'
+	check_eq "existing state is unchanged" "$(cat "$tmp/state.json")" "state"
+
+	rm -rf "$tmp"
+	if [ "$failures" -ne 0 ]; then
+		printf 'self-test: %d failure(s)\n' "$failures" >&2
+		return 1
+	fi
+	printf 'self-test: ok\n'
+}
+
+main() {
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+		-h | --help)
+			usage
+			return 0
+			;;
+		*)
+			die "Unbekannte Option: $1"
+			;;
+		esac
+	done
+
+	require_root
+	require_cmd curl
+	require_cmd tar
+	require_cmd systemctl
+	require_cmd install
+	require_cmd awk
+	require_cmd sed
+	require_cmd grep
+	require_cmd mktemp
+
+	local os arch release_json
+	os=$(detect_os) || die "Nicht unterstütztes Betriebssystem. Unterstützt wird Linux."
+	[ "$os" = "linux" ] || die "Nicht unterstütztes Betriebssystem. Unterstützt wird Linux."
+	arch=$(detect_arch) || die "Nicht unterstützte CPU-Architektur. Unterstützt werden x86_64/amd64 und aarch64/arm64."
+	info "Plattform: linux/$arch"
+
+	TMP_DIR=$(mktemp -d) || die "Temporäres Verzeichnis kann nicht angelegt werden."
+	trap cleanup EXIT
+
+	info "Ermittle neueste stabile Version von GitHub..."
+	if ! release_json=$(fetch -H "Accept: application/vnd.github+json" "${API_BASE}/releases/latest"); then
+		if [ -z "$TOKEN" ]; then
+			die "GitHub-Release konnte nicht geladen werden. Ist das Repository privat? Setze GITHUB_TOKEN mit Lesezugriff."
+		fi
+		die "GitHub-Release konnte nicht geladen werden (Token prüfen, API-Limit, Netzwerk)."
+	fi
+	TAG=$(json_string "$release_json" tag_name)
+	[ -n "$TAG" ] || die "GitHub-Release enthält keinen Tag."
+	is_stable_tag "$TAG" || die "Release $TAG ist keine stabile Version (vMAJOR.MINOR.PATCH)."
+	VERSION=$(tag_version "$TAG")
+	local archive
+	archive=$(asset_name "$VERSION" "$arch")
+	info "Version: $TAG, Asset: $archive"
+
+	download_asset "$release_json" "$archive" "$TMP_DIR/$archive" ||
+		die "Download von $archive fehlgeschlagen."
+	download_asset "$release_json" "SHA256SUMS" "$TMP_DIR/SHA256SUMS" ||
+		die "Download der Prüfsummendatei fehlgeschlagen."
+	verify_checksum "$TMP_DIR/$archive" "$TMP_DIR/SHA256SUMS" "$archive" ||
+		die "Prüfsummenprüfung fehlgeschlagen; Installation abgebrochen."
+	info "SHA-256-Prüfsumme OK"
+
+	tar -xzf "$TMP_DIR/$archive" -C "$TMP_DIR" || die "Release-Archiv kann nicht entpackt werden."
+	local release_dir="$TMP_DIR/crowdnfo-cli_${VERSION}_linux_${arch}"
+	[ -f "$release_dir/crowdnfo-cli" ] || die "Binary im Release-Archiv fehlt."
+	stage_binary "$release_dir/crowdnfo-cli"
+
+	ensure_service_user
+	ensure_dirs
+	ensure_config "$STAGED_BIN"
+
+	if systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
+		SERVICE_WAS_ACTIVE=1
+		info "Stoppe bestehenden Dienst $SERVICE_NAME..."
+		systemctl stop "$SERVICE_NAME" || die "Dienst $SERVICE_NAME kann nicht gestoppt werden."
+	fi
+
+	if ! install_unit "$release_dir/deploy/crowdnfo-cli.service"; then
+		warn "systemd-Unit konnte nicht installiert werden."
+		restore_unit || true
+		if [ "$SERVICE_WAS_ACTIVE" -eq 1 ]; then
+			systemctl start "$SERVICE_NAME" >/dev/null 2>&1 || true
+		fi
+		exit 1
+	fi
+	if ! replace_binary "$BIN_PATH" "$STAGED_BIN"; then
+		warn "Binary konnte nicht ersetzt werden."
+		restore_unit || true
+		if [ "$SERVICE_WAS_ACTIVE" -eq 1 ]; then
+			systemctl start "$SERVICE_NAME" >/dev/null 2>&1 || true
+		fi
+		exit 1
+	fi
+
+	if ! start_service; then
+		rollback
+		show_logs
+		die "Dienst $SERVICE_NAME konnte nicht gestartet werden. Das vorherige Binary wurde, sofern vorhanden, wiederhergestellt."
+	fi
+
+	[ -n "$BIN_BACKUP" ] && rm -f "$BIN_BACKUP"
+	BIN_BACKUP=""
+	if [ -f "$release_dir/README.md" ]; then
+		install -d -m 0755 /usr/local/share/doc/crowdnfo-cli 2>/dev/null || true
+		install -m 0644 "$release_dir/README.md" /usr/local/share/doc/crowdnfo-cli/README.md 2>/dev/null || true
+	fi
+	show_status
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+	self_test
+	exit $?
+fi
+
+main "$@"

@@ -59,6 +59,22 @@ func TestRunVersion(t *testing.T) {
 	}
 }
 
+func TestVersionStringIncludesBuildMetadata(t *testing.T) {
+	oldVersion, oldCommit, oldBuildTime := version, commit, buildTime
+	defer func() {
+		version, commit, buildTime = oldVersion, oldCommit, oldBuildTime
+	}()
+	version = "9.8.7"
+	commit = "abc1234"
+	buildTime = "2026-01-02T03:04:05Z"
+
+	got := versionString()
+	want := "crowdnfo-cli 9.8.7 (commit abc1234, built 2026-01-02T03:04:05Z)"
+	if got != want {
+		t.Errorf("versionString() = %q, want %q", got, want)
+	}
+}
+
 func TestRunRejectsUnknownCommand(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"bogus"}, &stdout, &stderr); code != 2 {

@@ -27,7 +27,11 @@ import (
 	"crowdnfo-cli/internal/state"
 )
 
-const version = "1.2.0"
+var (
+	version   = "1.2.1"
+	commit    = "dev"
+	buildTime = "unknown"
+)
 
 const (
 	exitOK      = 0
@@ -59,7 +63,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "state":
 		return runState(args[1:], stdout, stderr)
 	case "version", "--version", "-version":
-		fmt.Fprintf(stdout, "crowdnfo-cli %s\n", version)
+		fmt.Fprintln(stdout, versionString())
 		return exitOK
 	case "help", "-h", "--help":
 		usage(stdout)
@@ -712,6 +716,21 @@ func defaultConfigPath() string {
 		return value
 	}
 	return "crowdnfo-cli.json"
+}
+
+func versionString() string {
+	line := "crowdnfo-cli " + version
+	var details []string
+	if strings.TrimSpace(commit) != "" && commit != "dev" {
+		details = append(details, "commit "+commit)
+	}
+	if strings.TrimSpace(buildTime) != "" && buildTime != "unknown" {
+		details = append(details, "built "+buildTime)
+	}
+	if len(details) > 0 {
+		line += " (" + strings.Join(details, ", ") + ")"
+	}
+	return line
 }
 
 func stdinIsTerminal() bool {
