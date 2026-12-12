@@ -219,11 +219,19 @@ ensure_service_user() {
 	if id -u "$SERVICE_USER" >/dev/null 2>&1; then
 		return 0
 	fi
+	local nologin=/usr/sbin/nologin
+	if [ ! -x "$nologin" ]; then
+		if [ -x /sbin/nologin ]; then
+			nologin=/sbin/nologin
+		else
+			nologin=/bin/false
+		fi
+	fi
 	if command -v useradd >/dev/null 2>&1; then
-		useradd --system --home "$STATE_DIR" --shell /usr/sbin/nologin "$SERVICE_USER" ||
+		useradd --system --home "$STATE_DIR" --shell "$nologin" "$SERVICE_USER" ||
 			die "Benutzer '$SERVICE_USER' konnte nicht angelegt werden."
 	elif command -v adduser >/dev/null 2>&1; then
-		adduser -S -H -h "$STATE_DIR" -s /usr/sbin/nologin "$SERVICE_USER" ||
+		adduser -S -H -h "$STATE_DIR" -s "$nologin" "$SERVICE_USER" ||
 			die "Benutzer '$SERVICE_USER' konnte nicht angelegt werden."
 	else
 		die "useradd/adduser fehlt; Benutzer '$SERVICE_USER' kann nicht angelegt werden."
