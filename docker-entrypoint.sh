@@ -25,12 +25,17 @@ case "${1:-}" in
 sh | ash | bash | /bin/sh | /bin/bash) exec "$@" ;;
 esac
 
+# An explicit --config only opts out of the wait when it points somewhere else
+# than the container configuration.
 explicit_config=0
-for arg in "$@"; do
-	case "$arg" in
-	--config | --config=* | -config | -config=*) explicit_config=1 ;;
+case " $* " in
+*" --config "* | *" --config="* | *" -config "* | *" -config="*)
+	explicit_config=1
+	case " $* " in
+	*" --config $CONFIG "* | *" --config=$CONFIG "* | *" -config $CONFIG "* | *" -config=$CONFIG "*) explicit_config=0 ;;
 	esac
-done
+	;;
+esac
 
 # Informational start page. Without a real terminal /dev/null would otherwise
 # be mistaken for a TTY and the CLI would wait for input that never arrives.

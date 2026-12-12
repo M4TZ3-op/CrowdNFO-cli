@@ -141,11 +141,11 @@ Download the archive and checksum directly from the [release page](https://githu
 
 ```bash
 mkdir -p /tmp/crowdnfo && cd /tmp/crowdnfo
-curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.3/SHA256SUMS
-curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.3/crowdnfo-cli_1.4.3_linux_amd64.tar.gz
+curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.4/SHA256SUMS
+curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.4/crowdnfo-cli_1.4.4_linux_amd64.tar.gz
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf crowdnfo-cli_1.4.3_linux_amd64.tar.gz
-sudo install -m 0755 crowdnfo-cli_1.4.3_linux_amd64/crowdnfo-cli /usr/local/bin/crowdnfo-cli
+tar -xzf crowdnfo-cli_1.4.4_linux_amd64.tar.gz
+sudo install -m 0755 crowdnfo-cli_1.4.4_linux_amd64/crowdnfo-cli /usr/local/bin/crowdnfo-cli
 crowdnfo-cli version
 ```
 
@@ -157,11 +157,11 @@ For ARM servers use `linux_arm64` and the matching version. Windows users unzip 
 
 ```bash
 # Update the version in cmd/crowdnfo-cli/main.go
-git tag v1.4.3
-git push origin v1.4.3
+git tag v1.4.4
+git push origin v1.4.4
 ```
 
-Tags containing `-` are prereleases and are not selected by the installer. The release title is `crowdnfo-cli v1.4.3`; assets contain the same version.
+Tags containing `-` are prereleases and are not selected by the installer. The release title is `crowdnfo-cli v1.4.4`; assets contain the same version.
 
 ## Docker
 
@@ -209,18 +209,18 @@ docker run -it --rm \
   -v "$PWD/config:/config" \
   -v /srv/downloads:/media:ro \
   -v crowdnfo-data:/data \
-  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.3
+  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.4
 ```
 
-Without a command the start page appears followed by a shell; if the configuration is missing, setup is offered. Run `docker run -it --rm -v "$PWD/config:/config" ghcr.io/m4tz3-op/crowdnfo-cli:1.4.3 sh` for a shell directly. Individual commands work exactly like locally:
+Without a command the start page appears followed by a shell; if the configuration is missing, setup is offered. Run `docker run -it --rm -v "$PWD/config:/config" ghcr.io/m4tz3-op/crowdnfo-cli:1.4.4 sh` for a shell directly. Individual commands work exactly like locally:
 
 ```bash
 docker run -it --rm -v "$PWD/config:/config" -v /srv/downloads:/media:ro -v crowdnfo-data:/data \
-  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.3 setup
+  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.4 setup
 docker run --rm -v "$PWD/config:/config" -v /srv/downloads:/media:ro -v crowdnfo-data:/data \
-  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.3 scan --dry-run
+  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.4 scan --dry-run
 docker run --rm -v "$PWD/config:/config" -v /srv/downloads:/media:ro -v crowdnfo-data:/data \
-  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.3 dashboard
+  ghcr.io/m4tz3-op/crowdnfo-cli:1.4.4 dashboard
 ```
 
 Continuous operation with Compose:
@@ -238,7 +238,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Image tags: `1.4.3` (exact), `1.4` (patch updates, the default in the Compose file) and `latest` (newest stable release). Prereleases only receive their own tag. For reproducible installs pin the exact tag or digest: `CROWDNFO_IMAGE=ghcr.io/m4tz3-op/crowdnfo-cli@sha256:…`.
+Image tags: `1.4.4` (exact), `1.4` (patch updates, the default in the Compose file) and `latest` (newest stable release). Prereleases only receive their own tag. For reproducible installs pin the exact tag or digest: `CROWDNFO_IMAGE=ghcr.io/m4tz3-op/crowdnfo-cli@sha256:…`.
 
 ### Build your own image
 
