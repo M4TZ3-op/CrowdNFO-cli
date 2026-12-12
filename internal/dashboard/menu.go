@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"crowdnfo-cli/internal/i18n"
 )
 
 type CommandOptions struct {
@@ -14,12 +16,17 @@ type CommandOptions struct {
 	JSON        bool
 	Interactive bool
 	Color       bool
+	Translator  *i18n.Translator
 }
 
 // Run builds the overview and writes either JSON, a single text overview, or
 // an interactive text menu. The menu deliberately uses plain terminal input
 // and output so it also works in minimal environments.
 func Run(opts CommandOptions) error {
+	tr := opts.Translator
+	if tr == nil {
+		tr = i18n.New(i18n.Default)
+	}
 	overview, err := Build(opts.Options)
 	if err != nil {
 		return err
@@ -28,14 +35,14 @@ func Run(opts CommandOptions) error {
 		return WriteJSON(opts.Out, overview)
 	}
 	if !opts.Interactive {
-		WriteTextColored(opts.Out, overview, opts.Color)
+		WriteTextLocalized(opts.Out, overview, opts.Color, tr)
 		return nil
 	}
 
-	WriteTextColored(opts.Out, overview, opts.Color)
+	WriteTextLocalized(opts.Out, overview, opts.Color, tr)
 	reader := bufio.NewReader(opts.In)
 	for {
-		fmt.Fprint(opts.Out, "\nMenü: [1] Übersicht  [2] Upload-Historie  [3] Offene Fehler  [4] Aktualisieren  [5] Beenden\nAuswahl [1]: ")
+		fmt.Fprintf(opts.Out, "\n%s\n%s", tr.T("dashboard.menu"), tr.T("dashboard.menu.prompt"))
 		line, readErr := reader.ReadString('\n')
 		if readErr != nil && len(line) == 0 {
 			fmt.Fprintln(opts.Out)
@@ -43,26 +50,26 @@ func Run(opts CommandOptions) error {
 		}
 		switch strings.ToLower(strings.TrimSpace(line)) {
 		case "", "1":
-			WriteTextColored(opts.Out, overview, opts.Color)
+			WriteTextLocalized(opts.Out, overview, opts.Color, tr)
 		case "2":
 			fmt.Fprintln(opts.Out)
-			WriteHistory(opts.Out, overview)
+			WriteHistoryLocalized(opts.Out, overview, tr)
 		case "3":
 			fmt.Fprintln(opts.Out)
-			WriteRetries(opts.Out, overview)
+			WriteRetriesLocalized(opts.Out, overview, tr)
 		case "4":
 			refreshed, buildErr := Build(opts.Options)
 			if buildErr != nil {
-				fmt.Fprintf(opts.Out, "\nFehler beim Aktualisieren: %v\n", buildErr)
+				fmt.Fprintf(opts.Out, "\n%s\n", tr.T("dashboard.refresh_failed", buildErr.Error()))
 				continue
 			}
 			overview = refreshed
 			fmt.Fprintln(opts.Out)
-			WriteTextColored(opts.Out, overview, opts.Color)
+			WriteTextLocalized(opts.Out, overview, opts.Color, tr)
 		case "5", "q", "quit", "exit", "z", "zurück", "zurueck", "back":
 			return nil
 		default:
-			fmt.Fprintln(opts.Out, "Ungültige Auswahl.")
+			fmt.Fprintln(opts.Out, tr.T("dashboard.menu.invalid"))
 		}
 	}
 }

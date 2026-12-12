@@ -18,6 +18,7 @@ import (
 	"crowdnfo-cli/internal/config"
 	"crowdnfo-cli/internal/filelist"
 	"crowdnfo-cli/internal/hash"
+	"crowdnfo-cli/internal/i18n"
 	"crowdnfo-cli/internal/mediainfo"
 	"crowdnfo-cli/internal/release"
 	"crowdnfo-cli/internal/stability"
@@ -124,12 +125,14 @@ type Options struct {
 	MediaInfoRunner mediainfo.Runner
 	HashFile        func(string, int64) (hash.Result, error)
 	Version         string
+	Lang            i18n.Language
 }
 
 type Runner struct {
 	cfg              *config.Config
 	log              *slog.Logger
 	out              io.Writer
+	tr               *i18n.Translator
 	dryRun           bool
 	force            bool
 	jsonOutput       bool
@@ -171,12 +174,13 @@ func New(options Options) (*Runner, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	warnings = append(warnings, toolPathWarnings(cfg)...)
+	warnings = append(warnings, toolPathWarningsLocalized(cfg, i18n.New(options.Lang))...)
 
 	runner := &Runner{
 		cfg:             cfg,
 		log:             logger,
 		out:             out,
+		tr:              i18n.New(options.Lang),
 		dryRun:          options.DryRun,
 		force:           options.Force,
 		jsonOutput:      options.JSON,
@@ -194,7 +198,7 @@ func New(options Options) (*Runner, []string, error) {
 		if keyErr != nil {
 			return nil, nil, keyErr
 		}
-		logger.Info("using API key", "source", source)
+		logger.Info(runner.tr.T("app.log.using_key"), "source", source)
 		userAgent := "crowdnfo-cli"
 		if options.Version != "" {
 			userAgent = "crowdnfo-cli/" + options.Version
@@ -213,7 +217,7 @@ func New(options Options) (*Runner, []string, error) {
 }
 
 func (r *Runner) Scan(ctx context.Context) (Summary, error) {
-	discovered := release.Discover(r.cfg.ScanFolders)
+	discovered := release.DiscoverLocalized(r.cfg.ScanFolders, r.tr)
 	summary := Summary{
 		FoundNFOs:     discovered.NFOCount,
 		ValidReleases: len(discovered.Candidates),
@@ -228,7 +232,7 @@ func (r *Runner) Scan(ctx context.Context) (Summary, error) {
 		r.log.Error(rootErr)
 	}
 	for _, skip := range discovered.Skips {
-		r.log.Info("skipping NFO", "path", skip.Path, "reason", skip.Reason)
+		r.log.Info(r.tr.T("app.log.skip_nfo"), "path", skip.Path, "reason", skip.Reason)
 	}
 
 	for _, candidate := range discovered.Candidates {
@@ -262,7 +266,7 @@ func (r *Runner) Watch(ctx context.Context, interval time.Duration) (Summary, er
 			r.finish(summary, "watch", true)
 		}
 		if heartbeat > 0 && time.Since(lastHeartbeat) >= heartbeat {
-			r.log.Info("watch mode heartbeat", "tracked_releases", len(processed), "interval", interval)
+			r.log.Info(r.tr.T("app.log.heartbeat"), "tracked_releases", len(processed), "interval", interval)
 			lastHeartbeat = time.Now()
 		}
 		select {
@@ -274,7 +278,7 @@ func (r *Runner) Watch(ctx context.Context, interval time.Duration) (Summary, er
 }
 
 func (r *Runner) watchCycle(ctx context.Context, tracker *stability.Tracker, processed map[string]stability.Snapshot, warned map[string]bool) (Summary, bool) {
-	discovered := release.Discover(r.cfg.ScanFolders)
+	discovered := release.DiscoverLocalized(r.cfg.ScanFolders, r.tr)
 	summary := Summary{
 		FoundNFOs:     discovered.NFOCount,
 		ValidReleases: len(discovered.Candidates),
@@ -298,14 +302,14 @@ func (r *Runner) watchCycle(ctx context.Context, tracker *stability.Tracker, pro
 		keys[candidate.ReleaseDir] = true
 		snapshot, err := stability.TakeWithOptions(candidate.ReleaseDir, stability.Options{ExcludeAbsolute: r.excludedFiles})
 		if err != nil {
-			r.log.Warn("cannot snapshot release folder", "release", candidate.ReleaseName, "error", err)
+			r.log.Warn(r.tr.T("app.log.snapshot_failed"), "release", candidate.ReleaseName, "error", err)
 			continue
 		}
 		if previous, ok := processed[candidate.ReleaseDir]; ok && previous.Equal(snapshot) {
 			continue
 		}
 		if !tracker.Ready(candidate.ReleaseDir, snapshot, r.now()) {
-			r.log.Debug("waiting for files to settle", "release", candidate.ReleaseName)
+			r.log.Debug(r.tr.T("app.log.waiting"), "release", candidate.ReleaseName)
 			continue
 		}
 		result := r.process(ctx, candidate)
@@ -347,7 +351,7 @@ func (r *Runner) process(ctx context.Context, candidate release.Candidate) Relea
 	result := ReleaseResult{Name: candidate.ReleaseName, Dir: candidate.ReleaseDir}
 	category := r.category(candidate)
 	if category != "" {
-		result.Notes = append(result.Notes, "Kategorie: "+category)
+		result.Notes = append(result.Notes, r.tr.T("app.note.category", category))
 	}
 
 	nfoPlan := r.planNFO(candidate)
@@ -386,29 +390,29 @@ func (r *Runner) process(ctx context.Context, candidate release.Candidate) Relea
 func (r *Runner) planNFO(candidate release.Candidate) plan {
 	item := plan{artifact: "NFO", key: artifactNFO}
 	if !r.cfg.UploadNFO {
-		item.result = skippedResult(item.artifact, "deaktiviert (upload_nfo=false)")
+		item.result = skippedResult(item.artifact, r.tr.T("app.skip.disabled_nfo"))
 		return item
 	}
 	content, err := os.ReadFile(candidate.NFOFile)
 	if err != nil {
-		item.result = r.fail(candidate, item.artifact, item.key, "", fmt.Errorf("NFO konnte nicht gelesen werden: %w", err))
+		item.result = r.fail(candidate, item.artifact, item.key, "", fmt.Errorf(r.tr.T("app.nfo_read_failed"), err))
 		return item
 	}
 	item.content = content
 	item.fingerprint = hash.SumBytes(content)
 	if !r.force {
 		if existing, ok := r.store.Lookup(candidate.ReleaseDir, artifactNFO); ok && existing.Fingerprint == item.fingerprint {
-			item.result = skippedResult(item.artifact, fmt.Sprintf("bereits verarbeitet (%s, %s)", existing.Result, existing.UpdatedAt.Format(time.RFC3339)))
+			item.result = skippedResult(item.artifact, r.tr.T("app.already_processed", existing.Result, existing.UpdatedAt.Format(time.RFC3339)))
 			return item
 		}
 		if failure, active := r.backoff(candidate.ReleaseDir, artifactNFO, item.fingerprint); active {
-			item.result = backoffResult(item.artifact, failure)
+			item.result = backoffResult(r.tr, item.artifact, failure)
 			item.pendingRetry = true
 			return item
 		}
 	}
 	if r.dryRun {
-		item.result = plannedResult(item.artifact, fmt.Sprintf("würde %s hochladen", filepath.Base(candidate.NFOFile)))
+		item.result = plannedResult(item.artifact, r.tr.T("app.would_upload", filepath.Base(candidate.NFOFile)))
 		item.wouldUpload = true
 		return item
 	}
@@ -419,39 +423,39 @@ func (r *Runner) planNFO(candidate release.Candidate) plan {
 func (r *Runner) planMediaInfo(candidate release.Candidate) plan {
 	item := plan{artifact: "MediaInfo", key: artifactMediaInfo}
 	if !r.cfg.UploadMediaInfo {
-		item.result = skippedResult(item.artifact, "deaktiviert (upload_mediainfo=false)")
+		item.result = skippedResult(item.artifact, r.tr.T("app.skip.disabled_media"))
 		return item
 	}
 	if candidate.MediaFile == "" {
-		item.result = skippedResult(item.artifact, "keine Mediendatei im Release-Ordner gefunden")
+		item.result = skippedResult(item.artifact, r.tr.T("app.skip.no_media"))
 		return item
 	}
 	binary, err := r.resolveMediaInfo()
 	if err != nil {
-		item.result = skippedResult(item.artifact, "MediaInfo nicht verfügbar: "+err.Error())
+		item.result = skippedResult(item.artifact, r.tr.T("app.skip.no_mediainfo", err.Error()))
 		return item
 	}
 	item.binary = binary
 	source, err := fileSource(candidate.MediaFile)
 	if err != nil {
-		item.result = r.fail(candidate, item.artifact, item.key, "", fmt.Errorf("Mediendatei konnte nicht geprüft werden: %w", err))
+		item.result = r.fail(candidate, item.artifact, item.key, "", fmt.Errorf(r.tr.T("app.media_check_failed"), err))
 		return item
 	}
 	item.source = &source
 	item.fingerprint = sourceFingerprint(source)
 	if !r.force {
 		if existing, ok := r.store.Lookup(candidate.ReleaseDir, artifactMediaInfo); ok && existing.Source != nil && sameSource(*existing.Source, source) {
-			item.result = skippedResult(item.artifact, fmt.Sprintf("bereits verarbeitet (%s, unveränderte Mediendatei, %s)", existing.Result, existing.UpdatedAt.Format(time.RFC3339)))
+			item.result = skippedResult(item.artifact, r.tr.T("app.already_processed_media", existing.Result, existing.UpdatedAt.Format(time.RFC3339)))
 			return item
 		}
 		if failure, active := r.backoff(candidate.ReleaseDir, artifactMediaInfo, item.fingerprint); active {
-			item.result = backoffResult(item.artifact, failure)
+			item.result = backoffResult(r.tr, item.artifact, failure)
 			item.pendingRetry = true
 			return item
 		}
 	}
 	if r.dryRun {
-		item.result = plannedResult(item.artifact, fmt.Sprintf("würde MediaInfo für %s erzeugen und hochladen", filepath.Base(candidate.MediaFile)))
+		item.result = plannedResult(item.artifact, r.tr.T("app.would_mediainfo", filepath.Base(candidate.MediaFile)))
 		item.wouldUpload = true
 		return item
 	}
@@ -462,7 +466,7 @@ func (r *Runner) planMediaInfo(candidate release.Candidate) plan {
 func (r *Runner) planFileList(candidate release.Candidate) plan {
 	item := plan{artifact: "FileList", key: artifactFileList}
 	if !r.cfg.UploadFileList {
-		item.result = skippedResult(item.artifact, "deaktiviert (upload_filelist=false)")
+		item.result = skippedResult(item.artifact, r.tr.T("app.skip.disabled_list"))
 		return item
 	}
 	built, err := filelist.BuildWithOptions(candidate.ReleaseDir, filelist.Options{
@@ -470,38 +474,38 @@ func (r *Runner) planFileList(candidate release.Candidate) plan {
 		ExcludeAbsolute: r.excludedFiles,
 	})
 	if err != nil {
-		item.result = r.fail(candidate, item.artifact, item.key, "", err)
+		item.result = r.fail(candidate, item.artifact, item.key, "", fmt.Errorf(r.tr.T("app.filelist_failed"), err))
 		return item
 	}
 	if len(built.Ignored) > 0 {
-		item.notes = append(item.notes, fmt.Sprintf("FileList: ausgeschlossene Einträge: %d", len(built.Ignored)))
+		item.notes = append(item.notes, r.tr.T("app.filelist_ignored", len(built.Ignored)))
 		for _, ignored := range built.Ignored {
-			r.log.Debug("file list entry ignored", "path", ignored.FilePath, "reason", ignored.Reason)
+			r.log.Debug(r.tr.T("app.log.ignored"), "path", ignored.FilePath, "reason", ignored.Reason)
 		}
 	}
 	item.entries = built.Entries
 	if len(item.entries) == 0 {
-		item.result = skippedResult(item.artifact, "keine Dateien im Release-Ordner")
+		item.result = skippedResult(item.artifact, r.tr.T("app.skip.no_files"))
 		return item
 	}
 	if err := filelist.Validate(item.entries); err != nil {
-		item.result = r.fail(candidate, item.artifact, item.key, "", err)
+		item.result = r.fail(candidate, item.artifact, item.key, "", fmt.Errorf(r.tr.T("app.filelist_failed"), err))
 		return item
 	}
 	item.fingerprint = filelist.Fingerprint(item.entries)
 	if !r.force {
 		if existing, ok := r.store.Lookup(candidate.ReleaseDir, artifactFileList); ok && existing.Fingerprint == item.fingerprint {
-			item.result = skippedResult(item.artifact, fmt.Sprintf("bereits verarbeitet (%s, %s)", existing.Result, existing.UpdatedAt.Format(time.RFC3339)))
+			item.result = skippedResult(item.artifact, r.tr.T("app.already_processed", existing.Result, existing.UpdatedAt.Format(time.RFC3339)))
 			return item
 		}
 		if failure, active := r.backoff(candidate.ReleaseDir, artifactFileList, item.fingerprint); active {
-			item.result = backoffResult(item.artifact, failure)
+			item.result = backoffResult(r.tr, item.artifact, failure)
 			item.pendingRetry = true
 			return item
 		}
 	}
 	if r.dryRun {
-		item.result = plannedResult(item.artifact, fmt.Sprintf("würde %s (%d Bytes) hochladen", entryCountLabel(len(item.entries)), filelist.TotalSize(item.entries)))
+		item.result = plannedResult(item.artifact, r.tr.T("app.would_filelist", r.entryCountLabel(len(item.entries)), filelist.TotalSize(item.entries)))
 		item.wouldUpload = true
 		return item
 	}
@@ -514,7 +518,7 @@ func (r *Runner) executeNFO(ctx context.Context, candidate release.Candidate, ca
 		return *item.result
 	}
 	if r.client == nil {
-		return ArtifactResult{Artifact: item.artifact, Status: StatusFailed, Detail: "API client is not configured"}
+		return ArtifactResult{Artifact: item.artifact, Status: StatusFailed, Detail: r.tr.T("app.api_client_missing")}
 	}
 	response, err := r.client.UploadFile(ctx, api.FileUpload{
 		ReleaseName:      candidate.ReleaseName,
@@ -529,7 +533,7 @@ func (r *Runner) executeNFO(ctx context.Context, candidate release.Candidate, ca
 	}
 	artifact := artifactFromResponse(item.artifact, response)
 	if recordErr := r.record(candidate, item.key, item.fingerprint, artifact, response, nil); recordErr != nil {
-		return ArtifactResult{Artifact: item.artifact, Status: StatusFailed, Detail: fmt.Sprintf("Upload erfolgreich, aber Status konnte nicht gespeichert werden: %v", recordErr)}
+		return ArtifactResult{Artifact: item.artifact, Status: StatusFailed, Detail: r.tr.T("app.record_failed", recordErr)}
 	}
 	return artifact
 }
@@ -539,7 +543,7 @@ func (r *Runner) executeMediaInfo(ctx context.Context, candidate release.Candida
 		return *item.result
 	}
 	if r.client == nil {
-		return ArtifactResult{Artifact: item.artifact, Status: StatusFailed, Detail: "API client is not configured"}
+		return ArtifactResult{Artifact: item.artifact, Status: StatusFailed, Detail: r.tr.T("app.api_client_missing")}
 	}
 	generator := mediainfo.Generator{
 		Binary:  item.binary,
@@ -548,7 +552,7 @@ func (r *Runner) executeMediaInfo(ctx context.Context, candidate release.Candida
 	}
 	document, err := generator.Generate(ctx, candidate.MediaFile)
 	if err != nil {
-		return *r.fail(candidate, item.artifact, item.key, item.fingerprint, err)
+		return *r.fail(candidate, item.artifact, item.key, item.fingerprint, fmt.Errorf(r.tr.T("app.mediainfo_failed"), err))
 	}
 	fingerprint := hash.SumBytes(document)
 	if !r.force {
@@ -564,7 +568,7 @@ func (r *Runner) executeMediaInfo(ctx context.Context, candidate release.Candida
 					r.log.Warn("cannot update MediaInfo source cache", "error", recordErr)
 				}
 			}
-			return ArtifactResult{Artifact: item.artifact, Status: StatusSkipped, Detail: fmt.Sprintf("bereits verarbeitet (%s, %s)", existing.Result, existing.UpdatedAt.Format(time.RFC3339))}
+			return ArtifactResult{Artifact: item.artifact, Status: StatusSkipped, Detail: r.tr.T("app.already_processed", existing.Result, existing.UpdatedAt.Format(time.RFC3339))}
 		}
 	}
 
@@ -580,7 +584,7 @@ func (r *Runner) executeMediaInfo(ctx context.Context, candidate release.Candida
 	}
 	artifact := artifactFromResponse(item.artifact, response)
 	if recordErr := r.record(candidate, item.key, fingerprint, artifact, response, item.source); recordErr != nil {
-		return ArtifactResult{Artifact: item.artifact, Status: StatusFailed, Detail: fmt.Sprintf("Upload erfolgreich, aber Status konnte nicht gespeichert werden: %v", recordErr)}
+		return ArtifactResult{Artifact: item.artifact, Status: StatusFailed, Detail: r.tr.T("app.record_failed", recordErr)}
 	}
 	return artifact
 }
@@ -590,7 +594,7 @@ func (r *Runner) executeFileList(ctx context.Context, candidate release.Candidat
 		return *item.result
 	}
 	if r.client == nil {
-		return ArtifactResult{Artifact: item.artifact, Status: StatusFailed, Detail: "API client is not configured"}
+		return ArtifactResult{Artifact: item.artifact, Status: StatusFailed, Detail: r.tr.T("app.api_client_missing")}
 	}
 	response, err := r.client.UploadFileList(ctx, api.FileListRequest{
 		ReleaseName: candidate.ReleaseName,
@@ -603,7 +607,7 @@ func (r *Runner) executeFileList(ctx context.Context, candidate release.Candidat
 	}
 	artifact := artifactFromResponse(item.artifact, response)
 	if recordErr := r.record(candidate, item.key, item.fingerprint, artifact, response, nil); recordErr != nil {
-		return ArtifactResult{Artifact: item.artifact, Status: StatusFailed, Detail: fmt.Sprintf("Upload erfolgreich, aber Status konnte nicht gespeichert werden: %v", recordErr)}
+		return ArtifactResult{Artifact: item.artifact, Status: StatusFailed, Detail: r.tr.T("app.record_failed", recordErr)}
 	}
 	return artifact
 }
@@ -626,7 +630,7 @@ func (r *Runner) fail(candidate release.Candidate, artifactName, key, fingerprin
 			Fingerprint:   fingerprint,
 			UpdatedAt:     now,
 		}); recordErr != nil {
-			detail += "; Fehlerstatus konnte nicht gespeichert werden: " + recordErr.Error()
+			detail += r.tr.T("app.record_error_suffix", recordErr.Error())
 		}
 	}
 	return &ArtifactResult{Artifact: artifactName, Status: StatusFailed, Detail: detail, AuthError: isAuthError(cause)}
@@ -673,14 +677,14 @@ func (r *Runner) fileHash(candidate release.Candidate, needed bool) (string, []s
 		return "", nil
 	}
 	if candidate.MainFile == "" {
-		return "", []string{"FileHash übersprungen: keine Hauptdatei gefunden"}
+		return "", []string{r.tr.T("app.hash_no_main")}
 	}
 	if r.dryRun {
-		return "", []string{fmt.Sprintf("FileHash würde aus %s berechnet", filepath.Base(candidate.MainFile))}
+		return "", []string{r.tr.T("app.hash_dry", filepath.Base(candidate.MainFile))}
 	}
 	source, err := fileSource(candidate.MainFile)
 	if err != nil {
-		return "", []string{"FileHash übersprungen: " + err.Error()}
+		return "", []string{r.tr.T("app.hash_skipped", err.Error())}
 	}
 	if !r.force {
 		if cached, ok := r.store.Hash(candidate.ReleaseDir); ok && sameSource(cached.Source, source) && len(cached.Hash) == 64 {
@@ -689,17 +693,17 @@ func (r *Runner) fileHash(candidate release.Candidate, needed bool) (string, []s
 	}
 	value, err := r.hashFile(candidate.MainFile, r.cfg.MaxHashFileSizeBytes)
 	if err != nil {
-		return "", []string{"FileHash übersprungen: " + err.Error()}
+		return "", []string{r.tr.T("app.hash_skipped", err.Error())}
 	}
 	if value.Skipped {
-		return "", []string{"FileHash übersprungen: " + value.Reason}
+		return "", []string{r.tr.T("app.hash_skipped", value.Reason)}
 	}
 	if recordErr := r.store.RecordHash(candidate.ReleaseDir, candidate.ReleaseName, state.HashCache{
 		Source:    source,
 		Hash:      value.Hash,
 		UpdatedAt: r.now().UTC(),
 	}); recordErr != nil {
-		return value.Hash, []string{"FileHash konnte nicht zwischengespeichert werden: " + recordErr.Error()}
+		return value.Hash, []string{r.tr.T("app.hash_cache_failed", recordErr.Error())}
 	}
 	return value.Hash, nil
 }
@@ -734,18 +738,18 @@ func (r *Runner) logArtifact(releaseName string, artifact ArtifactResult) {
 	switch artifact.Status {
 	case StatusFailed:
 		if artifact.AuthError {
-			r.log.Error("artifact failed: authentication", "release", releaseName, "artifact", artifact.Artifact, "detail", artifact.Detail)
+			r.log.Error(r.tr.T("app.log.artifact_auth"), "release", releaseName, "artifact", artifact.Artifact, "detail", artifact.Detail)
 			return
 		}
-		r.log.Error("artifact failed", "release", releaseName, "artifact", artifact.Artifact, "detail", artifact.Detail)
+		r.log.Error(r.tr.T("app.log.artifact_failed"), "release", releaseName, "artifact", artifact.Artifact, "detail", artifact.Detail)
 	case StatusRejected:
-		r.log.Warn("artifact rejected by moderation", "release", releaseName, "artifact", artifact.Artifact, "detail", artifact.Detail)
+		r.log.Warn(r.tr.T("app.log.artifact_rejected"), "release", releaseName, "artifact", artifact.Artifact, "detail", artifact.Detail)
 	case StatusDuplicate:
-		r.log.Info("artifact duplicate", "release", releaseName, "artifact", artifact.Artifact, "detail", artifact.Detail)
+		r.log.Info(r.tr.T("app.log.artifact_duplicate"), "release", releaseName, "artifact", artifact.Artifact, "detail", artifact.Detail)
 	case StatusUploaded:
-		r.log.Info("artifact uploaded", "release", releaseName, "artifact", artifact.Artifact, "detail", artifact.Detail)
+		r.log.Info(r.tr.T("app.log.artifact_uploaded"), "release", releaseName, "artifact", artifact.Artifact, "detail", artifact.Detail)
 	default:
-		r.log.Debug("artifact skipped", "release", releaseName, "artifact", artifact.Artifact, "detail", artifact.Detail)
+		r.log.Debug(r.tr.T("app.log.artifact_skipped"), "release", releaseName, "artifact", artifact.Artifact, "detail", artifact.Detail)
 	}
 }
 
@@ -767,8 +771,8 @@ func plannedResult(name, detail string) *ArtifactResult {
 	return &ArtifactResult{Artifact: name, Status: StatusPlanned, Detail: detail}
 }
 
-func backoffResult(name string, failure state.Failure) *ArtifactResult {
-	detail := fmt.Sprintf("Wiederholung zurückgestellt bis %s (Versuch %d", failure.NextAttemptAt.Local().Format("2006-01-02 15:04:05"), failure.Attempts)
+func backoffResult(tr *i18n.Translator, name string, failure state.Failure) *ArtifactResult {
+	detail := tr.T("app.retry_deferred", failure.NextAttemptAt.Local().Format("2006-01-02 15:04:05"), failure.Attempts)
 	if failure.LastError != "" {
 		detail += ": " + truncateDetail(failure.LastError, 180)
 	}
@@ -818,6 +822,10 @@ func fileListExclusions(cfg *config.Config) []string {
 }
 
 func toolPathWarnings(cfg *config.Config) []string {
+	return toolPathWarningsLocalized(cfg, i18n.New(i18n.English))
+}
+
+func toolPathWarningsLocalized(cfg *config.Config, tr *i18n.Translator) []string {
 	var warnings []string
 	seen := map[string]bool{}
 	type toolPath struct {
@@ -844,7 +852,7 @@ func toolPathWarnings(cfg *config.Config) []string {
 			if err != nil || !isWithin(root, abs) {
 				continue
 			}
-			warning := fmt.Sprintf("%s %s is inside scan folder %s; tool files are excluded from file lists and stability snapshots, but a separate directory for tool files is recommended", item.name, item.path, folder)
+			warning := tr.T("app.tool_file_warning", item.name, item.path, folder)
 			if !seen[warning] {
 				seen[warning] = true
 				warnings = append(warnings, warning)
@@ -862,11 +870,11 @@ func isWithin(root, path string) bool {
 	return relative != ".." && !strings.HasPrefix(relative, ".."+string(os.PathSeparator))
 }
 
-func entryCountLabel(count int) string {
+func (r *Runner) entryCountLabel(count int) string {
 	if count == 1 {
-		return "1 Eintrag"
+		return r.tr.T("app.entry_one")
 	}
-	return fmt.Sprintf("%d Einträge", count)
+	return r.tr.T("app.entry_many", count)
 }
 
 func truncateDetail(value string, limit int) string {
@@ -884,12 +892,12 @@ func (r *Runner) finish(summary Summary, mode string, notify bool) {
 	report := summary.Report(mode, r.dryRun, r.now())
 	if r.cfg.StatusFile != "" {
 		if err := writeJSONAtomic(r.cfg.StatusFile, report); err != nil {
-			r.log.Warn("cannot write status file", "path", r.cfg.StatusFile, "error", err)
+			r.log.Warn(r.tr.T("app.log.status_write"), "path", r.cfg.StatusFile, "error", err)
 		}
 	}
 	if notify && r.notifier != nil {
 		if err := r.notifier.Send(report); err != nil {
-			r.log.Warn("webhook notification failed", "error", err)
+			r.log.Warn(r.tr.T("app.log.webhook"), "error", err)
 		}
 	}
 }
@@ -898,7 +906,7 @@ func (r *Runner) print(summary Summary, mode string) {
 	if r.jsonOutput {
 		data, err := json.Marshal(summary.Report(mode, r.dryRun, r.now()))
 		if err != nil {
-			r.log.Error("cannot encode JSON summary", "error", err)
+			r.log.Error(r.tr.T("app.log.json_encode"), "error", err)
 			return
 		}
 		fmt.Fprintln(r.out, string(data))
@@ -906,13 +914,13 @@ func (r *Runner) print(summary Summary, mode string) {
 	}
 	p := ui.Detect(r.out)
 	if len(summary.RootErrors) > 0 {
-		p.Section("Scan-Ordner mit Fehlern:")
+		p.Section(r.tr.T("app.root_errors"))
 		for _, rootErr := range summary.RootErrors {
 			p.Bullet(rootErr)
 		}
 	}
 	if len(summary.SkippedNFOs) > 0 {
-		p.Section("Übersprungene NFO-Dateien:")
+		p.Section(r.tr.T("app.skipped_nfos"))
 		skips := append([]release.Skip(nil), summary.SkippedNFOs...)
 		sort.Slice(skips, func(i, j int) bool { return skips[i].Path < skips[j].Path })
 		for _, skip := range skips {
@@ -920,54 +928,54 @@ func (r *Runner) print(summary Summary, mode string) {
 		}
 	}
 	for _, result := range summary.Releases {
-		p.Section("Release: " + result.Name)
+		p.Section(r.tr.T("app.release", result.Name))
 		rows := make([][]string, 0, len(result.Artifacts))
 		for _, artifact := range result.Artifacts {
-			rows = append(rows, []string{artifact.Artifact, statusText(artifact.Status), strings.TrimSpace(artifact.Detail)})
+			rows = append(rows, []string{artifact.Artifact, r.statusText(artifact.Status), strings.TrimSpace(artifact.Detail)})
 		}
-		p.Table([]string{"Upload", "Status", "Detail"}, rows, []bool{false, false, false})
+		p.Table([]string{r.tr.T("app.table.upload"), r.tr.T("app.table.status"), r.tr.T("app.table.detail")}, rows, []bool{false, false, false})
 		for _, note := range result.Notes {
 			p.Bullet(note)
 		}
 	}
-	p.Section("Zusammenfassung")
-	p.Label("Gefunden:", fmt.Sprintf("%d NFO-Datei(en), %d gültige Releases", summary.FoundNFOs, summary.ValidReleases))
-	p.Label("Ergebnis:", fmt.Sprintf("hochgeladen %d · dupliziert %d · abgelehnt %d · übersprungen %d · fehlgeschlagen %d",
+	p.Section(r.tr.T("app.summary"))
+	p.Label(r.tr.T("app.found"), r.tr.T("app.found_value", summary.FoundNFOs, summary.ValidReleases))
+	p.Label(r.tr.T("app.result"), r.tr.T("app.result_counts",
 		summary.Uploaded, summary.Duplicates, summary.Rejected, summary.Skipped, summary.Failed))
 	if r.dryRun {
-		p.Label("Geplant:", fmt.Sprintf("%d", summary.Planned))
+		p.Label(r.tr.T("app.planned"), fmt.Sprintf("%d", summary.Planned))
 	}
 	if summary.PendingRetries > 0 {
-		p.Label("Ausstehend:", fmt.Sprintf("%d (Backoff)", summary.PendingRetries))
+		p.Label(r.tr.T("app.pending"), r.tr.T("app.pending_value", summary.PendingRetries))
 	}
 	switch {
 	case summary.Failed > 0 || len(summary.RootErrors) > 0:
-		p.Error("Ergebnis: FEHLGESCHLAGEN")
+		p.Error(r.tr.T("app.result_failed"))
 	case r.dryRun:
-		p.Info("Ergebnis: DRY-RUN (keine Uploads ausgeführt)")
+		p.Info(r.tr.T("app.result_dryrun"))
 	case summary.PendingRetries > 0:
-		p.Warning("Ergebnis: AUSSTEHEND (Wiederholungen zurückgestellt)")
+		p.Warning(r.tr.T("app.result_pending"))
 	case summary.Rejected > 0:
-		p.Warning(fmt.Sprintf("Ergebnis: OK (%d abgelehnt)", summary.Rejected))
+		p.Warning(r.tr.T("app.result_rejected", summary.Rejected))
 	default:
-		p.Success("Ergebnis: OK")
+		p.Success(r.tr.T("app.result_ok"))
 	}
 }
 
-func statusText(status Status) string {
+func (r *Runner) statusText(status Status) string {
 	switch status {
 	case StatusUploaded:
-		return "erfolgreich"
+		return r.tr.T("status.uploaded")
 	case StatusDuplicate:
-		return "dupliziert"
+		return r.tr.T("status.duplicate")
 	case StatusRejected:
-		return "abgelehnt"
+		return r.tr.T("status.rejected")
 	case StatusSkipped:
-		return "übersprungen"
+		return r.tr.T("status.skipped")
 	case StatusFailed:
-		return "fehlgeschlagen"
+		return r.tr.T("status.failed")
 	case StatusPlanned:
-		return "geplant"
+		return r.tr.T("status.planned")
 	default:
 		return string(status)
 	}

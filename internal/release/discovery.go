@@ -2,12 +2,13 @@ package release
 
 import (
 	"bytes"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"crowdnfo-cli/internal/i18n"
 )
 
 var videoExtensions = map[string]bool{
@@ -60,6 +61,14 @@ type Result struct {
 // Discover finds release NFOs below the given roots. A release folder is only
 // accepted when <folder>/<folder>.nfo exists; no name is derived from other paths.
 func Discover(roots []string) Result {
+	return DiscoverLocalized(roots, i18n.New(i18n.English))
+}
+
+// DiscoverLocalized is Discover with human-readable reasons in the selected language.
+func DiscoverLocalized(roots []string, tr *i18n.Translator) Result {
+	if tr == nil {
+		tr = i18n.New(i18n.Default)
+	}
 	res := Result{}
 	var canonicalRoots []string
 	nfoByDir := map[string][]string{}
@@ -72,11 +81,11 @@ func Discover(roots []string) Result {
 		canonical := canonicalPath(root)
 		info, err := os.Stat(canonical)
 		if err != nil {
-			res.RootErrors = append(res.RootErrors, fmt.Sprintf("scan folder %q is not accessible: %v", root, err))
+			res.RootErrors = append(res.RootErrors, tr.T("release.root.inaccessible", root, err))
 			continue
 		}
 		if !info.IsDir() {
-			res.RootErrors = append(res.RootErrors, fmt.Sprintf("scan folder %q is not a directory", root))
+			res.RootErrors = append(res.RootErrors, tr.T("release.root.not_dir", root))
 			continue
 		}
 		if !containsString(canonicalRoots, canonical) {
@@ -85,7 +94,7 @@ func Discover(roots []string) Result {
 
 		walkErr := filepath.WalkDir(canonical, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
-				res.Warnings = append(res.Warnings, fmt.Sprintf("cannot read %q: %v", path, err))
+				res.Warnings = append(res.Warnings, tr.T("release.warning.read", path, err))
 				return nil
 			}
 			if d.IsDir() || !strings.EqualFold(filepath.Ext(path), ".nfo") {
@@ -102,7 +111,7 @@ func Discover(roots []string) Result {
 			return nil
 		})
 		if walkErr != nil {
-			res.Warnings = append(res.Warnings, fmt.Sprintf("cannot scan %q: %v", canonical, walkErr))
+			res.Warnings = append(res.Warnings, tr.T("release.warning.scan", canonical, walkErr))
 		}
 	}
 
@@ -118,7 +127,7 @@ func Discover(roots []string) Result {
 			for _, nfo := range nfoByDir[dir] {
 				res.Skips = append(res.Skips, Skip{
 					Path:   nfo,
-					Reason: "NFO is located in a sample/proof folder",
+					Reason: tr.T("release.skip.sample_dir"),
 				})
 			}
 			continue
@@ -126,14 +135,14 @@ func Discover(roots []string) Result {
 		var matches []string
 		for _, nfo := range nfoByDir[dir] {
 			stem := strings.TrimSuffix(filepath.Base(nfo), filepath.Ext(nfo))
-			if reason, forbidden := forbiddenNFOReason(stem); forbidden {
+			if reason, forbidden := forbiddenNFOReasonLocalized(stem, tr); forbidden {
 				res.Skips = append(res.Skips, Skip{Path: nfo, Reason: reason})
 				continue
 			}
 			if !strings.EqualFold(stem, folder) {
 				res.Skips = append(res.Skips, Skip{
 					Path:   nfo,
-					Reason: fmt.Sprintf("NFO name %q does not match release folder %q (expected %s.nfo)", stem, folder, folder),
+					Reason: tr.T("release.skip.name_mismatch", stem, folder, folder),
 				})
 				continue
 			}
@@ -144,31 +153,31 @@ func Discover(roots []string) Result {
 		case 0:
 			continue
 		case 1:
-			if err := ValidateName(folder); err != nil {
+			if err := ValidateNameLocalized(folder, tr); err != nil {
 				res.Skips = append(res.Skips, Skip{Path: matches[0], Reason: err.Error()})
 				continue
 			}
 			info, statErr := os.Stat(matches[0])
 			if statErr != nil {
-				res.Skips = append(res.Skips, Skip{Path: matches[0], Reason: fmt.Sprintf("cannot read NFO file: %v", statErr)})
+				res.Skips = append(res.Skips, Skip{Path: matches[0], Reason: tr.T("release.skip.read_nfo", statErr)})
 				continue
 			}
 			if info.Size() == 0 {
-				res.Skips = append(res.Skips, Skip{Path: matches[0], Reason: "NFO is empty (0 bytes)"})
+				res.Skips = append(res.Skips, Skip{Path: matches[0], Reason: tr.T("release.skip.empty_nfo")})
 				continue
 			}
 			if info.Size() <= 4096 {
 				content, readErr := os.ReadFile(matches[0])
 				if readErr != nil {
-					res.Skips = append(res.Skips, Skip{Path: matches[0], Reason: fmt.Sprintf("cannot read NFO file: %v", readErr)})
+					res.Skips = append(res.Skips, Skip{Path: matches[0], Reason: tr.T("release.skip.read_nfo", readErr)})
 					continue
 				}
 				if len(bytes.TrimSpace(content)) == 0 {
-					res.Skips = append(res.Skips, Skip{Path: matches[0], Reason: "NFO contains only whitespace"})
+					res.Skips = append(res.Skips, Skip{Path: matches[0], Reason: tr.T("release.skip.whitespace_nfo")})
 					continue
 				}
 			}
-			media, warning := SelectFiles(dir)
+			media, warning := selectFilesLocalized(dir, tr)
 			if warning != "" {
 				res.Warnings = append(res.Warnings, warning)
 			}
@@ -184,7 +193,7 @@ func Discover(roots []string) Result {
 			for _, match := range matches {
 				res.Skips = append(res.Skips, Skip{
 					Path:   match,
-					Reason: "ambiguous: multiple NFO files match the release folder name",
+					Reason: tr.T("release.skip.ambiguous"),
 				})
 			}
 		}
@@ -203,6 +212,10 @@ func Discover(roots []string) Result {
 // main file (for hashing, including ISO/IMG images). Files in sample/proof
 // folders and files carrying "sample" in their name are ignored.
 func SelectFiles(dir string) (SelectedFiles, string) {
+	return selectFilesLocalized(dir, i18n.New(i18n.English))
+}
+
+func selectFilesLocalized(dir string, tr *i18n.Translator) (SelectedFiles, string) {
 	var selected SelectedFiles
 	mediaSize := int64(-1)
 	mainSize := int64(-1)
@@ -210,7 +223,7 @@ func SelectFiles(dir string) (SelectedFiles, string) {
 
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			warning = fmt.Sprintf("cannot inspect %q: %v", path, err)
+			warning = tr.T("release.warning.inspect", path, err)
 			return nil
 		}
 		if d.IsDir() {
@@ -232,7 +245,7 @@ func SelectFiles(dir string) (SelectedFiles, string) {
 		}
 		info, infoErr := d.Info()
 		if infoErr != nil {
-			warning = fmt.Sprintf("cannot inspect %q: %v", path, infoErr)
+			warning = tr.T("release.warning.inspect", path, infoErr)
 			return nil
 		}
 		size := info.Size()
@@ -251,7 +264,7 @@ func SelectFiles(dir string) (SelectedFiles, string) {
 
 // SelectMediaFile returns only the MediaInfo candidate.
 func SelectMediaFile(dir string) (string, string) {
-	selected, warning := SelectFiles(dir)
+	selected, warning := selectFilesLocalized(dir, i18n.New(i18n.English))
 	return selected.Media, warning
 }
 

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"crowdnfo-cli/internal/config"
+	"crowdnfo-cli/internal/i18n"
 	"crowdnfo-cli/internal/state"
 )
 
@@ -39,6 +41,45 @@ func createCLIRelease(t *testing.T, root, name string) {
 	}
 }
 
+func TestChooseLanguage(t *testing.T) {
+	var output bytes.Buffer
+	language, err := chooseLanguage(strings.NewReader("2\n"), &output, i18n.German)
+	if err != nil || language != i18n.English {
+		t.Fatalf("chooseLanguage = %v, %v", language, err)
+	}
+	if !strings.Contains(output.String(), "Deutsch") || !strings.Contains(output.String(), "English") {
+		t.Errorf("language prompt = %q", output.String())
+	}
+	language, err = chooseLanguage(strings.NewReader("\n"), &output, i18n.English)
+	if err != nil || language != i18n.English {
+		t.Fatalf("default language = %v, %v", language, err)
+	}
+}
+
+func TestGlobalLanguageFlagBeforeCommand(t *testing.T) {
+	var output, diagnostics bytes.Buffer
+	if code := run([]string{"--lang", "en", "--help"}, &output, &diagnostics); code != exitOK {
+		t.Fatalf("run --help = %d, stderr=%s", code, diagnostics.String())
+	}
+	if !strings.Contains(output.String(), "Commands:") {
+		t.Errorf("help output is not English: %s", output.String())
+	}
+
+	output.Reset()
+	diagnostics.Reset()
+	if code := run([]string{"--lang=en", "version"}, &output, &diagnostics); code != exitOK {
+		t.Fatalf("run version = %d, stderr=%s", code, diagnostics.String())
+	}
+	if !strings.Contains(output.String(), version) {
+		t.Errorf("version output = %q", output.String())
+	}
+
+	diagnostics.Reset()
+	if code := run([]string{"--lang", "fr", "version"}, &output, &diagnostics); code != exitUsage {
+		t.Fatalf("invalid global language = %d, want %d", code, exitUsage)
+	}
+}
+
 func TestRunWithoutArgumentsPrintsWelcome(t *testing.T) {
 	t.Setenv("CROWDNFO_NO_INTERACTIVE", "1")
 	var stdout, stderr bytes.Buffer
@@ -47,6 +88,21 @@ func TestRunWithoutArgumentsPrintsWelcome(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "Willkommen") || !strings.Contains(stdout.String(), "crowdnfo-cli setup") {
 		t.Errorf("welcome/setup hint missing: stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+}
+
+func TestRunWithoutArgumentsUsesEnglishEnvironment(t *testing.T) {
+	t.Setenv("CROWDNFO_NO_INTERACTIVE", "1")
+	t.Setenv("CROWDNFO_LANG", "en")
+	var stdout, stderr bytes.Buffer
+	if code := run(nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit code = %d, stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Welcome") || !strings.Contains(stdout.String(), "crowdnfo-cli setup") {
+		t.Errorf("English welcome/setup hint missing: %q", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "Willkommen") {
+		t.Errorf("German text in English no-config output: %s", stdout.String())
 	}
 }
 
@@ -65,6 +121,111 @@ func TestRunStartShowsOverviewAndActions(t *testing.T) {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("start output missing %q: %s", want, stdout.String())
 		}
+	}
+}
+
+func TestRunHelpEnglish(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"help", "--lang", "en"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit code = %d", code)
+	}
+	if !strings.Contains(stdout.String(), "Commands:") || !strings.Contains(stdout.String(), "Language for this invocation") {
+		t.Errorf("English help missing: %s", stdout.String())
+	}
+}
+
+func TestRunStartEnglish(t *testing.T) {
+	root := t.TempDir()
+	configPath := writeCLIConfig(t, map[string]any{
+		"language":     "en",
+		"scan_folders": []string{root},
+		"state_file":   filepath.Join(t.TempDir(), "state.json"),
+		"log_file":     "",
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runStart([]string{"--config", configPath}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
+	}
+	for _, want := range []string{"Available commands", "Configuration:", "System"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("English start output missing %q: %s", want, stdout.String())
+		}
+	}
+	if strings.Contains(stdout.String(), "Verfügbare Befehle") {
+		t.Errorf("German text in English start output: %s", stdout.String())
+	}
+}
+
+func TestRunScanDryRunEnglish(t *testing.T) {
+	root := t.TempDir()
+	configPath := writeCLIConfig(t, map[string]any{
+		"language":     "en",
+		"scan_folders": []string{root},
+		"state_file":   filepath.Join(t.TempDir(), "state.json"),
+		"log_file":     "",
+	})
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"scan", "--config", configPath, "--dry-run"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
+	}
+	for _, want := range []string{"Summary", "Found:", "Result: DRY-RUN"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("English scan output missing %q: %s", want, stdout.String())
+		}
+	}
+}
+
+func TestRunLanguageChangesPersistedLanguage(t *testing.T) {
+	root := t.TempDir()
+	configPath := writeCLIConfig(t, map[string]any{
+		"scan_folders": []string{root},
+		"state_file":   filepath.Join(t.TempDir(), "state.json"),
+		"log_file":     "",
+	})
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"language", "en", "--config", configPath}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Language saved") {
+		t.Errorf("language output = %q", stdout.String())
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Language != "en" {
+		t.Errorf("language = %q, want en", cfg.Language)
+	}
+}
+
+func TestJSONOutputIsLanguageIndependent(t *testing.T) {
+	root := t.TempDir()
+	configPath := writeCLIConfig(t, map[string]any{
+		"scan_folders": []string{root},
+		"state_file":   filepath.Join(t.TempDir(), "state.json"),
+		"log_file":     "",
+	})
+	runOnce := func(language string) map[string]any {
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"scan", "--config", configPath, "--dry-run", "--json", "--lang", language}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("%s scan exit = %d, stderr = %s", language, code, stderr.String())
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(stdout.Bytes(), &payload); err != nil {
+			t.Fatalf("%s output is not JSON: %v", language, err)
+		}
+		return payload
+	}
+	german := runOnce("de")
+	english := runOnce("en")
+	for _, key := range []string{"mode", "result", "found_nfos", "valid_releases", "uploaded", "duplicates", "rejected", "skipped", "failed", "planned"} {
+		if german[key] != english[key] {
+			t.Errorf("JSON field %q differs by language: de=%v en=%v", key, german[key], english[key])
+		}
+	}
+	if german["mode"] != "scan" || german["result"] != "dry-run" {
+		t.Errorf("unexpected JSON values: %v", german)
 	}
 }
 
@@ -224,6 +385,23 @@ func TestRunScanReportsFailureExitCode(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "FEHLGESCHLAGEN") {
 		t.Errorf("output = %q, want explicit failure", stdout.String())
+	}
+}
+
+func TestRunStateListEnglish(t *testing.T) {
+	root := t.TempDir()
+	configPath := writeCLIConfig(t, map[string]any{
+		"language":     "en",
+		"scan_folders": []string{root},
+		"state_file":   filepath.Join(t.TempDir(), "state.json"),
+		"log_file":     "",
+	})
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"state", "list", "--config", configPath, "--lang", "en"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "No processing state stored.") {
+		t.Errorf("English state output = %q", stdout.String())
 	}
 }
 

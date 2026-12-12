@@ -7,3 +7,10 @@
 *.log.*
 *-state.json
 *-state.json.lock
+
+# local secrets and Docker runtime configuration
+/config/
+/secrets/
+.env
+.env.*
+api-key.txt

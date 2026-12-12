@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"crowdnfo-cli/internal/app"
+	"crowdnfo-cli/internal/i18n"
 	"crowdnfo-cli/internal/runlock"
 	"crowdnfo-cli/internal/state"
 )
@@ -116,11 +117,13 @@ type Options struct {
 	Limit       int
 	RedactPaths []string
 	Now         func() time.Time
+	Language    i18n.Language
 }
 
 // Build reads the persistent state and the optional last-run report. It never
 // changes the state and never returns secrets or local directory paths.
 func Build(opts Options) (Overview, error) {
+	tr := i18n.New(opts.Language)
 	now := time.Now().UTC()
 	if opts.Now != nil {
 		now = opts.Now().UTC()
@@ -265,12 +268,12 @@ func Build(opts Options) (Overview, error) {
 	overview.OpenRetries = retries
 
 	if opts.StatusPath != "" {
-		lastRun, err := readLastRun(opts.StatusPath)
+		lastRun, err := readLastRun(opts.StatusPath, tr)
 		switch {
 		case err != nil:
-			overview.Warnings = append(overview.Warnings, "Statusbericht konnte nicht gelesen werden: "+redact(err.Error(), opts.RedactPaths))
+			overview.Warnings = append(overview.Warnings, tr.T("dashboard.warning.status_read", redact(err.Error(), opts.RedactPaths)))
 		case lastRun == nil:
-			overview.Warnings = append(overview.Warnings, "Statusbericht ist noch nicht vorhanden; der letzte Lauf ist unbekannt.")
+			overview.Warnings = append(overview.Warnings, tr.T("dashboard.warning.status_missing"))
 		default:
 			overview.LastRun = lastRun
 			for index := range overview.Artifacts {
@@ -294,7 +297,7 @@ func Build(opts Options) (Overview, error) {
 				Active:    !info.Stale(now),
 			}
 		case !errors.Is(err, os.ErrNotExist):
-			overview.Warnings = append(overview.Warnings, "Watcher-Status konnte nicht gelesen werden: "+redact(err.Error(), opts.RedactPaths))
+			overview.Warnings = append(overview.Warnings, tr.T("dashboard.warning.watcher_read", redact(err.Error(), opts.RedactPaths)))
 		}
 	}
 
@@ -302,7 +305,7 @@ func Build(opts Options) (Overview, error) {
 	return overview, nil
 }
 
-func readLastRun(path string) (*RunSummary, error) {
+func readLastRun(path string, tr *i18n.Translator) (*RunSummary, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -312,10 +315,10 @@ func readLastRun(path string) (*RunSummary, error) {
 	}
 	var report app.Report
 	if err := json.Unmarshal(data, &report); err != nil {
-		return nil, fmt.Errorf("Statusbericht ist ungültig: %w", err)
+		return nil, fmt.Errorf("%s: %w", tr.T("dashboard.error.status_invalid"), err)
 	}
 	if report.GeneratedAt.IsZero() && strings.TrimSpace(report.Mode) == "" && strings.TrimSpace(report.Result) == "" {
-		return nil, errors.New("Statusbericht enthält keine Laufdaten")
+		return nil, errors.New(tr.T("dashboard.error.status_empty"))
 	}
 	skipped := map[string]int{artifactNFO: 0, artifactMediaInfo: 0, artifactFileList: 0}
 	for _, release := range report.Releases {

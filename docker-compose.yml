@@ -1,0 +1,28 @@
+services:
+  crowdnfo-cli:
+    build:
+      context: .
+      args:
+        VERSION: local
+    image: crowdnfo-cli:local
+    init: true
+    restart: unless-stopped
+    read_only: true
+    user: "10001:10001"
+    environment:
+      CROWDNFO_LANG: "${CROWDNFO_LANG:-}"
+    volumes:
+      - ./config:/config:ro
+      - ./media:/media:ro
+      - crowdnfo-data:/data
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid,nodev
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command: ["watch", "--config", "/config/config.json"]
+
+volumes:
+  crowdnfo-data:

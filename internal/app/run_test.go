@@ -20,6 +20,7 @@ import (
 	"crowdnfo-cli/internal/config"
 	"crowdnfo-cli/internal/filelist"
 	"crowdnfo-cli/internal/hash"
+	"crowdnfo-cli/internal/i18n"
 	"crowdnfo-cli/internal/release"
 	"crowdnfo-cli/internal/stability"
 	"crowdnfo-cli/internal/state"
@@ -206,6 +207,32 @@ func artifactMap(t *testing.T, summary Summary) map[string]ArtifactResult {
 		artifacts[artifact.Artifact] = artifact
 	}
 	return artifacts
+}
+
+func TestPrintEnglishSummary(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.ScanFolders = []string{t.TempDir()}
+	cfg.StateFile = filepath.Join(t.TempDir(), "state.json")
+	cfg.LogFile = ""
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	runner := newRunnerWith(t, cfg, Options{
+		DryRun: true,
+		Out:    &output,
+		Lang:   i18n.English,
+	})
+	runner.print(Summary{FoundNFOs: 2, ValidReleases: 1, Planned: 1}, "scan")
+	text := output.String()
+	for _, want := range []string{"Summary", "Found:", "NFO file(s), 1 valid release(s)", "Result: DRY-RUN"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("English summary missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "Zusammenfassung") || strings.Contains(text, "Gefunden:") {
+		t.Errorf("German text in English summary:\n%s", text)
+	}
 }
 
 func TestScanUploadsNFOMediaInfoAndFileList(t *testing.T) {

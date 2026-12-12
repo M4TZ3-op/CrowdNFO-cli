@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"crowdnfo-cli/internal/app"
+	"crowdnfo-cli/internal/i18n"
 	"crowdnfo-cli/internal/runlock"
 	"crowdnfo-cli/internal/state"
 )
@@ -312,6 +313,30 @@ func TestRunTextAndJSONModes(t *testing.T) {
 	}
 }
 
+func TestWriteTextLocalizedEnglish(t *testing.T) {
+	directory := t.TempDir()
+	overview, err := Build(Options{
+		StatePath:  filepath.Join(directory, "missing.json"),
+		StatusPath: filepath.Join(directory, "missing-status.json"),
+		Limit:      5,
+		Language:   i18n.English,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	WriteTextLocalized(&output, overview, false, i18n.New(i18n.English))
+	text := output.String()
+	for _, want := range []string{"CrowdNFO Dashboard", "Uploads", "Recently processed releases:", "Open retries", "no entries", "Status report does not exist yet"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("English output missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "Zuletzt") || strings.Contains(text, "Offene") || strings.Contains(text, "Statusbericht") {
+		t.Errorf("German text in English dashboard:\n%s", text)
+	}
+}
+
 func TestRunInteractiveMenu(t *testing.T) {
 	now := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
 	statePath := filepath.Join(t.TempDir(), "state.json")
@@ -347,6 +372,24 @@ func TestRunInteractiveMenu(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("menu output does not contain %q:\n%s", want, text)
 		}
+	}
+}
+
+func TestRunInteractiveMenuEnglish(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	var output bytes.Buffer
+	err := Run(CommandOptions{
+		Options:     Options{StatePath: path, Limit: 5},
+		Out:         &output,
+		In:          strings.NewReader("5\n"),
+		Interactive: true,
+		Translator:  i18n.New(i18n.English),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "Menu: [1] Overview") || strings.Contains(output.String(), "Menü") {
+		t.Errorf("English menu output = %q", output.String())
 	}
 }
 
@@ -423,6 +466,13 @@ func TestBuildCorruptStatusReport(t *testing.T) {
 	if len(overview.Warnings) == 0 || !strings.Contains(overview.Warnings[0], "Statusbericht") {
 		t.Errorf("warnings = %v", overview.Warnings)
 	}
+	english, err := Build(Options{StatusPath: statusPath, Language: i18n.English})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(english.Warnings) == 0 || !strings.Contains(english.Warnings[0], "Could not read the status report") {
+		t.Errorf("English warnings = %v", english.Warnings)
+	}
 }
 
 func TestBuildEmptyStatusReport(t *testing.T) {
@@ -439,6 +489,13 @@ func TestBuildEmptyStatusReport(t *testing.T) {
 	}
 	if len(overview.Warnings) == 0 || !strings.Contains(overview.Warnings[0], "keine Laufdaten") {
 		t.Errorf("warnings = %v", overview.Warnings)
+	}
+	english, err := Build(Options{StatusPath: statusPath, Language: i18n.English})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(english.Warnings) == 0 || !strings.Contains(english.Warnings[0], "contains no run data") {
+		t.Errorf("English warnings = %v", english.Warnings)
 	}
 }
 

@@ -115,6 +115,10 @@ require_cmd() {
 	command -v "$1" >/dev/null 2>&1 || die "Benötigtes Programm '$1' fehlt."
 }
 
+has_terminal() {
+	( : </dev/tty >/dev/tty ) 2>/dev/null
+}
+
 detect_os() {
 	case "${1:-$(uname -s)}" in
 	Linux) printf 'linux\n' ;;
@@ -367,6 +371,27 @@ EOF
 	fi
 }
 
+preflight_config() {
+	local binary="$1" output
+	if output=$(run_as_user "$binary" setup --config "$ACTIVE_CONFIG" --non-interactive 2>&1); then
+		ok "Konfiguration ist vollständig."
+		return 0
+	fi
+	warn "Die vorhandene Konfiguration ist noch nicht dienstfähig:"
+	printf '%s\n' "$output" >&2
+	if has_terminal; then
+		info "Starte die Einrichtung erneut, damit fehlende Angaben ergänzt werden können..."
+		if ! run_as_user "$binary" setup --config "$ACTIVE_CONFIG" </dev/tty >/dev/tty; then
+			die "Einrichtung wurde abgebrochen. Führe den Installer in einem Terminal erneut aus."
+		fi
+		if output=$(run_as_user "$binary" setup --config "$ACTIVE_CONFIG" --non-interactive 2>&1); then
+			ok "Konfiguration ist vollständig."
+			return 0
+		fi
+	fi
+	die "Konfiguration ist unvollständig oder der API-Key fehlt. Führe den Installer in einem Terminal erneut aus oder ergänze sie mit: sudo -u $SERVICE_USER crowdnfo-cli setup --config $ACTIVE_CONFIG"
+}
+
 ensure_config() {
 	local binary="$1" existing
 	if existing=$(find_existing_config); then
@@ -377,7 +402,7 @@ ensure_config() {
 		info "Bestehende Konfiguration bleibt unverändert: $ACTIVE_CONFIG"
 	else
 		info "Keine Konfiguration gefunden; starte die Einrichtung."
-		if [ ! -r /dev/tty ] || [ ! -w /dev/tty ]; then
+		if ! has_terminal; then
 			die "Keine interaktive Konsole verfügbar. Führe die Einrichtung manuell aus: $(setup_hint "$binary")"
 		fi
 		run_as_user "$binary" setup --config "$STATE_CONFIG" </dev/tty >/dev/tty ||
@@ -820,6 +845,7 @@ main() {
 	ensure_config "$STAGED_BIN"
 	fix_config_permissions "$ACTIVE_CONFIG"
 	fix_runtime_permissions "$ACTIVE_CONFIG"
+	preflight_config "$STAGED_BIN"
 	check_scan_permissions "$ACTIVE_CONFIG"
 
 	if systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then

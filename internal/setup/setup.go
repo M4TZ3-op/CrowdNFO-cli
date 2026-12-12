@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"crowdnfo-cli/internal/config"
+	"crowdnfo-cli/internal/i18n"
 	"crowdnfo-cli/internal/ui"
 )
 
@@ -26,6 +27,7 @@ type Options struct {
 	In             io.Reader
 	Out            io.Writer
 	Interactive    bool
+	Language       string
 	SecretReader   func() (string, error)
 	TestConnection func(ctx context.Context, baseURL string) error
 	Now            func() time.Time
@@ -36,6 +38,7 @@ type Result struct {
 	Saved      bool
 	Canceled   bool
 	Complete   bool
+	Language   i18n.Language
 }
 
 type pendingWrite struct {
@@ -49,6 +52,7 @@ type prompter struct {
 	out    io.Writer
 	secret func() (string, error)
 	ui     *ui.Printer
+	tr     *i18n.Translator
 }
 
 func Run(options Options) (Result, error) {
@@ -66,112 +70,136 @@ func Run(options Options) (Result, error) {
 	}
 
 	cfg, exists, loadErr := load(path)
-	if !options.Interactive {
-		return runNonInteractive(path, cfg, exists, loadErr, out)
-	}
-
-	p := newPrompter(options.In, out, options.SecretReader)
-	p.ui.Heading("CrowdNFO CLI – Einrichtung")
-	p.ui.Muted("In wenigen Schritten ist der Upload bereit. Mit Enter werden die Standardwerte übernommen.")
-	fmt.Fprintf(out, "Konfiguration: %s (%s)\n", path, existingLabel(exists))
-	if loadErr != nil {
-		fmt.Fprintf(out, "Bestehende Konfiguration konnte nicht gelesen werden: %v\n", loadErr)
-		fresh, promptErr := p.askYesNo("Mit Standardwerten neu beginnen? (Datei wird erst nach Bestätigung überschrieben)", false)
-		if promptErr != nil {
-			return promptFailure(out, path, promptErr)
-		}
-		if !fresh {
-			return canceled(out, path)
-		}
-		cfg = defaultsFor(path)
-	}
 	if cfg == nil {
 		cfg = defaultsFor(path)
 	}
+	language, explicit, resolveErr := i18n.Resolve(options.Language, os.Getenv("CROWDNFO_LANG"), configuredLanguage(cfg, exists))
+	if resolveErr != nil {
+		return Result{}, resolveErr
+	}
+	p := newPrompter(options.In, out, options.SecretReader, i18n.New(language))
+	if options.Interactive && !explicit && !exists {
+		language, err = p.askLanguage(language)
+		if err != nil {
+			return promptFailure(out, path, language, err)
+		}
+		p.tr = i18n.New(language)
+	}
+	cfg.Language = language.String()
+	if !options.Interactive {
+		return runNonInteractive(path, cfg, exists, loadErr, out, p.tr)
+	}
 
-	p.ui.Section("1. API-Zugang")
+	tr := p.tr
+	p.ui.Heading(tr.T("setup.title"))
+	p.ui.Muted(tr.T("setup.intro"))
+	fmt.Fprintf(out, "%s\n", tr.T("setup.config_line", path, existingLabel(exists, tr)))
+	if loadErr != nil {
+		fmt.Fprintf(out, "%s\n", tr.T("setup.unreadable", loadErr))
+		fresh, promptErr := p.askYesNo(tr.T("setup.fresh_prompt"), false)
+		if promptErr != nil {
+			return promptFailure(out, path, language, promptErr)
+		}
+		if !fresh {
+			return canceled(out, path, language)
+		}
+		cfg = defaultsFor(path)
+		cfg.Language = language.String()
+	}
+
+	p.ui.Section(tr.T("setup.section.api"))
 	pending, err := setupKey(p, cfg, path, out)
 	if err != nil {
-		return promptFailure(out, path, err)
+		return promptFailure(out, path, language, err)
 	}
-	cfg.APIBaseURL, err = p.ask("CrowdNFO-API-Basis-URL", cfg.APIBaseURL, validateURL)
+	cfg.APIBaseURL, err = p.ask(tr.T("setup.api_url"), cfg.APIBaseURL, func(value string) error {
+		return validateURLLocalized(value, tr)
+	})
 	if err != nil {
-		return promptFailure(out, path, err)
+		return promptFailure(out, path, language, err)
 	}
 
-	p.ui.Section("2. Scan-Ordner")
+	p.ui.Section(tr.T("setup.section.folders"))
 	defaultFolders := strings.Join(cfg.ScanFolders, ", ")
-	foldersText, err := p.ask("Scan-Ordner (durch Komma getrennt)", defaultFolders, validateFolderList)
+	foldersText, err := p.ask(tr.T("setup.folders"), defaultFolders, func(value string) error {
+		return validateFolderListLocalized(value, tr)
+	})
 	if err != nil {
-		return promptFailure(out, path, err)
+		return promptFailure(out, path, language, err)
 	}
-	folders, err := normalizeFolders(foldersText)
+	folders, err := normalizeFolders(foldersText, tr)
 	if err != nil {
-		return Result{}, err
+		return Result{Language: language}, err
 	}
 	cfg.ScanFolders = folders
 
-	p.ui.Section("3. Upload-Arten")
+	p.ui.Section(tr.T("setup.section.uploads"))
 	if err := askUploadTypes(p, cfg); err != nil {
-		return promptFailure(out, path, err)
+		return promptFailure(out, path, language, err)
 	}
 
-	p.ui.Section("4. Optionen")
-	cfg.Category, err = p.ask("Kategorie ("+strings.Join(config.Categories(), ", ")+"; leer = weglassen)", cfg.Category, validateCategory)
+	p.ui.Section(tr.T("setup.section.options"))
+	cfg.Category, err = p.ask(tr.T("setup.category", strings.Join(config.Categories(), ", ")), cfg.Category, func(value string) error {
+		return validateCategoryLocalized(value, tr)
+	})
 	if err != nil {
-		return promptFailure(out, path, err)
+		return promptFailure(out, path, language, err)
 	}
 
 	if cfg.UploadMediaInfo {
-		cfg.MediaInfoPath, err = p.ask("MediaInfo-Programm (leer = aus PATH)", cfg.MediaInfoPath, validateMediaInfoPath)
+		cfg.MediaInfoPath, err = p.ask(tr.T("setup.mediainfo_path"), cfg.MediaInfoPath, func(value string) error {
+			return validateMediaInfoPathLocalized(value, tr)
+		})
 		if err != nil {
-			return promptFailure(out, path, err)
+			return promptFailure(out, path, language, err)
 		}
 		if cfg.MediaInfoPath == "" {
 			if found, lookErr := exec.LookPath("mediainfo"); lookErr == nil {
-				p.ui.Bullet("Gefunden: " + found)
+				p.ui.Bullet(tr.T("setup.mediainfo_found", found))
 			} else {
-				p.ui.Warning("mediainfo nicht im PATH; MediaInfo-Uploads werden beim Lauf übersprungen.")
+				p.ui.Warning(tr.T("setup.mediainfo_missing"))
 			}
 		}
 	}
 
-	cfg.ComputeFileHash, err = p.askYesNo("FileHash der Hauptdatei berechnen?", cfg.ComputeFileHash)
+	cfg.ComputeFileHash, err = p.askYesNo(tr.T("setup.hash_prompt"), cfg.ComputeFileHash)
 	if err != nil {
-		return promptFailure(out, path, err)
+		return promptFailure(out, path, language, err)
 	}
 	if cfg.ComputeFileHash {
-		cfg.MaxHashFileSizeBytes, err = p.askSize("Maximale Dateigröße für den Hash (z. B. 8GB, 512MB, 0 = unbegrenzt)", cfg.MaxHashFileSizeBytes)
+		cfg.MaxHashFileSizeBytes, err = p.askSize(tr.T("setup.hash_limit"), cfg.MaxHashFileSizeBytes)
 		if err != nil {
-			return promptFailure(out, path, err)
+			return promptFailure(out, path, language, err)
 		}
 	}
 
-	advanced, err := p.askYesNo("Erweiterte Optionen anpassen? (Watch-Intervall, Stabilität, Statusdatei)", false)
+	advanced, err := p.askYesNo(tr.T("setup.advanced_prompt"), false)
 	if err != nil {
-		return promptFailure(out, path, err)
+		return promptFailure(out, path, language, err)
 	}
 	if advanced {
-		cfg.WatchIntervalSeconds, err = p.askInt("Watch-Intervall in Sekunden", cfg.WatchIntervalSeconds, 1)
+		cfg.WatchIntervalSeconds, err = p.askInt(tr.T("setup.watch_interval"), cfg.WatchIntervalSeconds, 1)
 		if err != nil {
-			return promptFailure(out, path, err)
+			return promptFailure(out, path, language, err)
 		}
-		cfg.FileStableSeconds, err = p.askInt("Stabilitätszeit in Sekunden", cfg.FileStableSeconds, 0)
+		cfg.FileStableSeconds, err = p.askInt(tr.T("setup.stable_seconds"), cfg.FileStableSeconds, 0)
 		if err != nil {
-			return promptFailure(out, path, err)
+			return promptFailure(out, path, language, err)
 		}
-		statusEnabled, err := p.askYesNo("Statusdatei schreiben?", cfg.StatusFile != "")
+		statusEnabled, err := p.askYesNo(tr.T("setup.status_prompt"), cfg.StatusFile != "")
 		if err != nil {
-			return promptFailure(out, path, err)
+			return promptFailure(out, path, language, err)
 		}
 		if statusEnabled {
 			defaultStatus := cfg.StatusFile
 			if defaultStatus == "" {
 				defaultStatus = filepath.Join(filepath.Dir(path), "status.json")
 			}
-			cfg.StatusFile, err = p.ask("Pfad der Statusdatei", defaultStatus, validateNonEmpty)
+			cfg.StatusFile, err = p.ask(tr.T("setup.status_path"), defaultStatus, func(value string) error {
+				return validateNonEmptyLocalized(value, tr)
+			})
 			if err != nil {
-				return promptFailure(out, path, err)
+				return promptFailure(out, path, language, err)
 			}
 			cfg.StatusFile = configRelative(path, cfg.StatusFile)
 		} else {
@@ -180,81 +208,81 @@ func Run(options Options) (Result, error) {
 	}
 
 	cfg.APIKey = ""
-	if err := cfg.Validate(); err != nil {
-		return Result{}, fmt.Errorf("config validation failed: %w", err)
+	if err := cfg.ValidateLocalized(tr); err != nil {
+		return Result{Language: language}, fmt.Errorf(tr.T("setup.validation_failed"), err)
 	}
 	if err := cfg.ResolvePaths(); err != nil {
-		return Result{}, fmt.Errorf("config path resolution failed: %w", err)
+		return Result{Language: language}, fmt.Errorf(tr.T("setup.path_failed"), err)
 	}
-	p.ui.Section("5. Zusammenfassung:")
-	printSummary(out, cfg, path, pending)
+	p.ui.Section(tr.T("setup.section.summary"))
+	printSummary(out, cfg, path, pending, tr)
 
-	testNow, err := p.askYesNo("API-Verbindung jetzt testen? (öffentlicher /releases-Endpunkt, kein Upload)", true)
+	testNow, err := p.askYesNo(tr.T("setup.test_prompt"), true)
 	if err != nil {
-		return promptFailure(out, path, err)
+		return promptFailure(out, path, language, err)
 	}
 	if testNow {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		connErr := testConnection(ctx, cfg.APIBaseURL)
 		cancel()
 		if connErr != nil {
-			p.ui.Warning(fmt.Sprintf("Verbindungstest fehlgeschlagen: %v", connErr))
-			p.ui.Muted("Die Konfiguration kann trotzdem gespeichert werden.")
+			p.ui.Warning(tr.T("setup.test_failed", connErr))
+			p.ui.Muted(tr.T("setup.test_save_anyway"))
 		} else {
-			p.ui.Success("API erreichbar (der API-Key wurde dabei nicht geprüft).")
+			p.ui.Success(tr.T("setup.test_ok"))
 		}
 	}
 
 	overwrite := fileExists(path)
-	question := "Konfiguration speichern?"
+	question := tr.T("setup.save_prompt")
 	defaultYes := true
 	if overwrite {
-		question = "Bestehende Konfiguration überschreiben?"
+		question = tr.T("setup.overwrite_prompt")
 		defaultYes = false
 	}
 	confirmed, err := p.askYesNo(question, defaultYes)
 	if err != nil {
-		return promptFailure(out, path, err)
+		return promptFailure(out, path, language, err)
 	}
 	if !confirmed {
-		return canceled(out, path)
+		return canceled(out, path, language)
 	}
 
 	if pending.write {
 		if err := writeSecretFile(pending.path, pending.value); err != nil {
-			return Result{}, fmt.Errorf("cannot write API key file: %w", err)
+			return Result{Language: language}, fmt.Errorf(tr.T("setup.key_write_failed"), err)
 		}
 	}
 	if err := config.Save(path, cfg); err != nil {
-		return Result{}, err
+		return Result{Language: language}, fmt.Errorf(tr.T("setup.save_failed"), err)
 	}
 
-	fmt.Fprintf(out, "\nGespeichert: %s\n", path)
-	printNextSteps(out, path)
-	return Result{ConfigPath: path, Saved: true}, nil
+	fmt.Fprintf(out, "\n%s\n", tr.T("setup.saved", path))
+	printNextSteps(out, path, tr)
+	return Result{ConfigPath: path, Saved: true, Language: language}, nil
 }
 
-func runNonInteractive(path string, cfg *config.Config, exists bool, loadErr error, out io.Writer) (Result, error) {
+func runNonInteractive(path string, cfg *config.Config, exists bool, loadErr error, out io.Writer, tr *i18n.Translator) (Result, error) {
 	var problems []string
 	if loadErr != nil {
-		problems = append(problems, fmt.Sprintf("Konfigurationsdatei nicht lesbar: %v", loadErr))
+		problems = append(problems, tr.T("setup.noninteractive.unreadable", loadErr))
 	} else if !exists {
-		problems = append(problems, "Konfigurationsdatei fehlt: "+path)
+		problems = append(problems, tr.T("setup.noninteractive.missing", path))
 	} else {
 		if err := cfg.ResolvePaths(); err != nil {
 			problems = append(problems, err.Error())
 		}
-		if err := cfg.Validate(); err != nil {
+		if err := cfg.ValidateLocalized(tr); err != nil {
 			problems = append(problems, err.Error())
 		} else {
 			for _, folder := range cfg.ScanFolders {
-				if err := checkFolder(folder); err != nil {
-					problems = append(problems, fmt.Sprintf("Scan-Ordner %s: %v", folder, err))
+				if err := checkFolderLocalized(folder, tr); err != nil {
+					problems = append(problems, tr.T("setup.noninteractive.folder", folder, err))
 				}
 			}
 			if cfg.UploadMediaInfo && strings.TrimSpace(cfg.MediaInfoPath) != "" {
-				if err := validateMediaInfoPath(cfg.MediaInfoPath); err != nil {
-					problems = append(problems, fmt.Sprintf("MediaInfo-Programm %s: %v", cfg.MediaInfoPath, err))
+				if err := validateMediaInfoPathLocalized(cfg.MediaInfoPath, tr); err != nil {
+					problems = append(problems, tr.T("setup.noninteractive.mediainfo", cfg.MediaInfoPath, err))
 				}
 			}
 		}
@@ -263,13 +291,13 @@ func runNonInteractive(path string, cfg *config.Config, exists bool, loadErr err
 		}
 	}
 	if len(problems) == 0 {
-		fmt.Fprintf(out, "Konfiguration ist vollständig: %s\n", path)
+		fmt.Fprintf(out, "%s\n", tr.T("setup.complete", path))
 		if strings.TrimSpace(cfg.APIKey) != "" {
-			fmt.Fprintln(out, "Warnung: api_key ist inline in der Konfiguration gespeichert; setup --non-interactive ändert nichts. Nutze den interaktiven Assistenten oder api_key_file.")
+			ui.Detect(out).Warning(tr.T("setup.inline_warning"))
 		}
-		return Result{ConfigPath: path, Complete: true}, nil
+		return Result{ConfigPath: path, Complete: true, Language: tr.Language()}, nil
 	}
-	return Result{}, fmt.Errorf("%w\nSetup benötigt eine interaktive Eingabe. Fehlende oder ungültige Pflichtangaben:\n- %s\nLege die Konfiguration manuell an oder starte setup in einem Terminal.", ErrIncomplete, strings.Join(problems, "\n- "))
+	return Result{Language: tr.Language()}, fmt.Errorf("%w\n%s", ErrIncomplete, tr.T("setup.incomplete", strings.Join(problems, "\n- ")))
 }
 
 func load(path string) (*config.Config, bool, error) {
@@ -289,14 +317,49 @@ func defaultsFor(path string) *config.Config {
 	return cfg
 }
 
-func newPrompter(in io.Reader, out io.Writer, secret func() (string, error)) *prompter {
+func configuredLanguage(cfg *config.Config, exists bool) string {
+	if cfg == nil || !exists {
+		return ""
+	}
+	return cfg.Language
+}
+
+func newPrompter(in io.Reader, out io.Writer, secret func() (string, error), tr *i18n.Translator) *prompter {
 	if in == nil {
 		in = strings.NewReader("")
 	}
 	if out == nil {
 		out = io.Discard
 	}
-	return &prompter{reader: bufio.NewReader(in), out: out, secret: secret, ui: ui.Detect(out)}
+	if tr == nil {
+		tr = i18n.New(i18n.Default)
+	}
+	return &prompter{reader: bufio.NewReader(in), out: out, secret: secret, ui: ui.Detect(out), tr: tr}
+}
+
+func (p *prompter) askLanguage(current i18n.Language) (i18n.Language, error) {
+	defaultNumber := 1
+	if current == i18n.English {
+		defaultNumber = 2
+	}
+	for {
+		fmt.Fprintf(p.out, "%s [%d]: ", i18n.New(i18n.German).T("language.prompt"), defaultNumber)
+		line, err := p.reader.ReadString('\n')
+		value := strings.ToLower(strings.TrimSpace(line))
+		if err != nil && value == "" {
+			return current, err
+		}
+		switch value {
+		case "":
+			return current, nil
+		case "1", "de", "deutsch", "german":
+			return i18n.German, nil
+		case "2", "en", "english", "englisch":
+			return i18n.English, nil
+		default:
+			p.ui.Warning(i18n.New(i18n.German).T("language.invalid"))
+		}
+	}
 }
 
 func (p *prompter) ask(label, defaultValue string, validate func(string) error) (string, error) {
@@ -317,7 +380,7 @@ func (p *prompter) ask(label, defaultValue string, validate func(string) error) 
 		}
 		if validate != nil {
 			if validateErr := validate(value); validateErr != nil {
-				fmt.Fprintf(p.out, "  Ungültig: %v\n", validateErr)
+				fmt.Fprintf(p.out, "  %s\n", p.tr.T("setup.invalid", validateErr))
 				continue
 			}
 		}
@@ -326,9 +389,9 @@ func (p *prompter) ask(label, defaultValue string, validate func(string) error) 
 }
 
 func (p *prompter) askYesNo(label string, defaultYes bool) (bool, error) {
-	suffix := "[J/n]"
+	suffix := p.tr.T("common.choice.yes_no")
 	if !defaultYes {
-		suffix = "[j/N]"
+		suffix = p.tr.T("common.choice.yes_no_default_no")
 	}
 	for {
 		fmt.Fprintf(p.out, "%s %s: ", p.ui.Cyan(label), p.ui.Muted(suffix))
@@ -345,7 +408,7 @@ func (p *prompter) askYesNo(label string, defaultYes bool) (bool, error) {
 		case "n", "nein", "no":
 			return false, nil
 		default:
-			fmt.Fprintln(p.out, "  Bitte j oder n eingeben.")
+			fmt.Fprintln(p.out, "  "+p.tr.T("setup.invalid_yes_no"))
 		}
 	}
 }
@@ -358,7 +421,7 @@ func (p *prompter) askInt(label string, defaultValue, min int) (int, error) {
 		}
 		number, parseErr := strconv.Atoi(value)
 		if parseErr != nil || number < min {
-			fmt.Fprintf(p.out, "  Bitte eine Zahl >= %d eingeben.\n", min)
+			fmt.Fprintf(p.out, "  %s\n", p.tr.T("setup.invalid_number", min))
 			continue
 		}
 		return number, nil
@@ -372,9 +435,9 @@ func (p *prompter) askSize(label string, defaultBytes int64) (int64, error) {
 		if err != nil {
 			return 0, err
 		}
-		size, parseErr := parseSize(value)
+		size, parseErr := parseSizeLocalized(value, p.tr)
 		if parseErr != nil {
-			fmt.Fprintf(p.out, "  Ungültig: %v\n", parseErr)
+			fmt.Fprintf(p.out, "  %s\n", p.tr.T("setup.invalid", parseErr))
 			continue
 		}
 		return size, nil
@@ -384,9 +447,9 @@ func (p *prompter) askSize(label string, defaultBytes int64) (int64, error) {
 func (p *prompter) askSecretOptional(label string, hasExisting bool) (string, error) {
 	for {
 		if hasExisting {
-			fmt.Fprintf(p.out, "%s (verdeckt, leer = bisherigen Key behalten): ", p.ui.Cyan(label))
+			fmt.Fprintf(p.out, "%s (%s): ", p.ui.Cyan(label), p.tr.T("setup.key_keep"))
 		} else {
-			fmt.Fprintf(p.out, "%s (verdeckt): ", p.ui.Cyan(label))
+			fmt.Fprintf(p.out, "%s (%s): ", p.ui.Cyan(label), p.tr.T("setup.key_hidden"))
 		}
 		var value string
 		var err error
@@ -409,7 +472,7 @@ func (p *prompter) askSecretOptional(label string, hasExisting bool) (string, er
 			return "", nil
 		}
 		if value == "" {
-			p.ui.Warning("Bitte einen API-Key eingeben.")
+			p.ui.Warning(p.tr.T("setup.key_empty"))
 			continue
 		}
 		return value, nil
@@ -418,20 +481,20 @@ func (p *prompter) askSecretOptional(label string, hasExisting bool) (string, er
 
 func askUploadTypes(p *prompter, cfg *config.Config) error {
 	for {
-		nfo, err := p.askYesNo("NFO hochladen?", cfg.UploadNFO)
+		nfo, err := p.askYesNo(p.tr.T("setup.upload_nfo"), cfg.UploadNFO)
 		if err != nil {
 			return err
 		}
-		mediaInfo, err := p.askYesNo("MediaInfo hochladen?", cfg.UploadMediaInfo)
+		mediaInfo, err := p.askYesNo(p.tr.T("setup.upload_mediainfo"), cfg.UploadMediaInfo)
 		if err != nil {
 			return err
 		}
-		fileList, err := p.askYesNo("FileList hochladen?", cfg.UploadFileList)
+		fileList, err := p.askYesNo(p.tr.T("setup.upload_filelist"), cfg.UploadFileList)
 		if err != nil {
 			return err
 		}
 		if !nfo && !mediaInfo && !fileList {
-			p.ui.Warning("Mindestens eine Upload-Art muss aktiv sein.")
+			p.ui.Warning(p.tr.T("setup.upload_required"))
 			continue
 		}
 		cfg.UploadNFO = nfo
@@ -465,11 +528,11 @@ func setupKey(p *prompter, cfg *config.Config, configPath string, out io.Writer)
 	}
 	hasExisting := hasFile || existingValue != ""
 
-	fmt.Fprintf(out, "  API-Key wird getrennt von der Konfiguration gespeichert: %s\n", keyPath)
+	fmt.Fprintf(out, "  %s\n", p.tr.T("setup.key_path", keyPath))
 	if hasExisting {
-		p.ui.Muted("Ein vorhandener API-Key wurde erkannt. Er wird nicht angezeigt.")
+		p.ui.Muted(p.tr.T("setup.key_existing"))
 	}
-	value, err := p.askSecretOptional("API-Key", hasExisting)
+	value, err := p.askSecretOptional(p.tr.T("setup.key_label"), hasExisting)
 	if err != nil {
 		return pendingWrite{}, err
 	}
@@ -531,73 +594,82 @@ func writeSecretFile(path, value string) error {
 	return nil
 }
 
-func printSummary(out io.Writer, cfg *config.Config, path string, pending pendingWrite) {
+func printSummary(out io.Writer, cfg *config.Config, path string, pending pendingWrite, tr *i18n.Translator) {
 	p := ui.Detect(out)
-	p.Label("Konfiguration:", path)
-	p.Label("API-Basis-URL:", cfg.APIBaseURL)
-	p.Label("Scan-Ordner:", strings.Join(cfg.ScanFolders, ", "))
-	p.Label("Kategorie:", displayEmpty(cfg.Category, "(weglassen)"))
-	p.Label("Uploads:", fmt.Sprintf("NFO=%s, MediaInfo=%s, FileList=%s", onOff(cfg.UploadNFO), onOff(cfg.UploadMediaInfo), onOff(cfg.UploadFileList)))
-	p.Label("MediaInfo-Programm:", displayEmpty(cfg.MediaInfoPath, "PATH"))
-	hash := onOff(cfg.ComputeFileHash)
+	p.Label(tr.T("setup.summary.config"), path)
+	p.Label(tr.T("setup.summary.api_url"), cfg.APIBaseURL)
+	p.Label(tr.T("setup.summary.folders"), strings.Join(cfg.ScanFolders, ", "))
+	p.Label(tr.T("setup.summary.category"), displayEmpty(cfg.Category, tr.T("setup.summary.omit")))
+	p.Label(tr.T("setup.summary.uploads"), fmt.Sprintf("NFO=%s, MediaInfo=%s, FileList=%s", onOff(cfg.UploadNFO, tr), onOff(cfg.UploadMediaInfo, tr), onOff(cfg.UploadFileList, tr)))
+	p.Label(tr.T("setup.summary.mediainfo"), displayEmpty(cfg.MediaInfoPath, "PATH"))
+	hash := onOff(cfg.ComputeFileHash, tr)
 	if cfg.ComputeFileHash {
-		hash += fmt.Sprintf(" (Limit: %s)", formatSize(cfg.MaxHashFileSizeBytes))
+		hash += fmt.Sprintf(" (%s: %s)", tr.T("setup.summary.limit"), formatSize(cfg.MaxHashFileSizeBytes))
 	}
-	p.Label("FileHash:", hash)
-	p.Label("Watch:", fmt.Sprintf("%ds, Stabilität: %ds, Statusdatei: %s", cfg.WatchIntervalSeconds, cfg.FileStableSeconds, displayEmpty(cfg.StatusFile, "aus")))
+	p.Label(tr.T("setup.summary.hash"), hash)
+	p.Label(tr.T("setup.summary.watch"), tr.T("setup.summary.watch_value", cfg.WatchIntervalSeconds, cfg.FileStableSeconds, displayEmpty(cfg.StatusFile, tr.T("common.off"))))
 	if pending.write {
-		p.Label("API-Key:", "Key-Datei "+pending.path+" (wird beim Speichern angelegt)")
+		p.Label(tr.T("setup.summary.key"), tr.T("setup.summary.key_file", pending.path))
 		return
 	}
 	if _, source, err := cfg.ResolveAPIKey(); err == nil {
-		p.Label("API-Key:", source)
+		p.Label(tr.T("setup.summary.key"), source)
 	} else {
-		p.Label("API-Key:", fmt.Sprintf("nicht verfügbar (%v)", err))
+		p.Label(tr.T("setup.summary.key"), tr.T("setup.summary.key_unavailable", err))
 	}
 }
 
-func printNextSteps(out io.Writer, path string) {
+func printNextSteps(out io.Writer, path string, tr *i18n.Translator) {
 	p := ui.Detect(out)
-	p.Section("Nächste Schritte:")
-	p.Bullet("Prüfen: crowdnfo-cli scan --config \"" + path + "\" --dry-run")
-	p.Bullet("Hochladen: crowdnfo-cli scan --config \"" + path + "\"")
-	p.Bullet("Überwachen: crowdnfo-cli watch --config \"" + path + "\"")
-	p.Bullet("Übersicht: crowdnfo-cli dashboard --config \"" + path + "\"")
+	p.Section(tr.T("setup.next_steps"))
+	p.Bullet(tr.T("setup.next_dryrun", path))
+	p.Bullet(tr.T("setup.next_upload", path))
+	p.Bullet(tr.T("setup.next_watch", path))
+	p.Bullet(tr.T("setup.next_dashboard", path))
 }
 
-func promptFailure(out io.Writer, path string, err error) (Result, error) {
+func promptFailure(out io.Writer, path string, language i18n.Language, err error) (Result, error) {
 	if errors.Is(err, io.EOF) {
-		return canceled(out, path)
+		return canceled(out, path, language)
 	}
-	return Result{}, err
+	return Result{Language: language}, err
 }
 
-func canceled(out io.Writer, path string) (Result, error) {
-	fmt.Fprintf(out, "\nAbgebrochen. Es wurden keine Änderungen an %s gespeichert.\n", path)
-	return Result{ConfigPath: path, Canceled: true}, nil
+func canceled(out io.Writer, path string, language i18n.Language) (Result, error) {
+	tr := i18n.New(language)
+	fmt.Fprintln(out, tr.T("setup.canceled", path))
+	return Result{ConfigPath: path, Canceled: true, Language: language}, nil
 }
 
 func validateURL(value string) error {
+	return validateURLLocalized(value, i18n.New(i18n.Default))
+}
+
+func validateURLLocalized(value string, tr *i18n.Translator) error {
 	parsed, err := url.Parse(value)
 	if err != nil {
 		return err
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return errors.New("die URL muss mit http:// oder https:// beginnen")
+		return errors.New(tr.T("setup.url_scheme"))
 	}
 	if parsed.Host == "" {
-		return errors.New("die URL enthält keinen Host")
+		return errors.New(tr.T("setup.url_host"))
 	}
 	return nil
 }
 
 func validateFolderList(value string) error {
+	return validateFolderListLocalized(value, i18n.New(i18n.Default))
+}
+
+func validateFolderListLocalized(value string, tr *i18n.Translator) error {
 	folders := splitFolders(value)
 	if len(folders) == 0 {
-		return errors.New("mindestens ein Scan-Ordner ist erforderlich")
+		return errors.New(tr.T("setup.folders_required"))
 	}
 	for _, folder := range folders {
-		if err := checkFolder(folder); err != nil {
+		if err := checkFolderLocalized(folder, tr); err != nil {
 			return fmt.Errorf("%s: %w", folder, err)
 		}
 	}
@@ -605,12 +677,16 @@ func validateFolderList(value string) error {
 }
 
 func checkFolder(path string) error {
+	return checkFolderLocalized(path, i18n.New(i18n.Default))
+}
+
+func checkFolderLocalized(path string, tr *i18n.Translator) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
 	if !info.IsDir() {
-		return errors.New("kein Verzeichnis")
+		return errors.New(tr.T("setup.not_a_directory"))
 	}
 	dir, err := os.Open(path)
 	if err != nil {
@@ -623,7 +699,7 @@ func checkFolder(path string) error {
 	return nil
 }
 
-func normalizeFolders(value string) ([]string, error) {
+func normalizeFolders(value string, tr *i18n.Translator) ([]string, error) {
 	folders := splitFolders(value)
 	result := make([]string, 0, len(folders))
 	seen := map[string]bool{}
@@ -640,7 +716,7 @@ func normalizeFolders(value string) ([]string, error) {
 		result = append(result, abs)
 	}
 	if len(result) == 0 {
-		return nil, errors.New("mindestens ein Scan-Ordner ist erforderlich")
+		return nil, errors.New(tr.T("setup.folders_required"))
 	}
 	return result, nil
 }
@@ -659,13 +735,21 @@ func splitFolders(value string) []string {
 }
 
 func validateCategory(value string) error {
+	return validateCategoryLocalized(value, i18n.New(i18n.Default))
+}
+
+func validateCategoryLocalized(value string, tr *i18n.Translator) error {
 	if !config.IsValidCategory(value) {
-		return fmt.Errorf("erlaubt sind: %s (oder leer)", strings.Join(config.Categories(), ", "))
+		return fmt.Errorf(tr.T("setup.category_allowed"), strings.Join(config.Categories(), ", "))
 	}
 	return nil
 }
 
 func validateMediaInfoPath(value string) error {
+	return validateMediaInfoPathLocalized(value, i18n.New(i18n.Default))
+}
+
+func validateMediaInfoPathLocalized(value string, tr *i18n.Translator) error {
 	if value == "" {
 		return nil
 	}
@@ -674,14 +758,18 @@ func validateMediaInfoPath(value string) error {
 		return err
 	}
 	if !info.Mode().IsRegular() {
-		return errors.New("keine reguläre Datei")
+		return errors.New(tr.T("setup.not_regular_file"))
 	}
 	return nil
 }
 
 func validateNonEmpty(value string) error {
+	return validateNonEmptyLocalized(value, i18n.New(i18n.Default))
+}
+
+func validateNonEmptyLocalized(value string, tr *i18n.Translator) error {
 	if strings.TrimSpace(value) == "" {
-		return errors.New("darf nicht leer sein")
+		return errors.New(tr.T("setup.must_not_be_empty"))
 	}
 	return nil
 }
@@ -708,9 +796,13 @@ func formatSize(bytes int64) string {
 }
 
 func parseSize(value string) (int64, error) {
+	return parseSizeLocalized(value, i18n.New(i18n.Default))
+}
+
+func parseSizeLocalized(value string, tr *i18n.Translator) (int64, error) {
 	text := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(value), " ", ""))
 	if text == "" {
-		return 0, errors.New("Größe ist leer")
+		return 0, errors.New(tr.T("setup.size_empty"))
 	}
 	factor := float64(1)
 	units := []struct {
@@ -732,14 +824,14 @@ func parseSize(value string) (int64, error) {
 	}
 	number, err := strconv.ParseFloat(text, 64)
 	if err != nil {
-		return 0, fmt.Errorf("ungültige Größe %q", value)
+		return 0, fmt.Errorf(tr.T("setup.size_invalid"), value)
 	}
 	if number < 0 {
-		return 0, errors.New("die Größe darf nicht negativ sein")
+		return 0, errors.New(tr.T("setup.size_negative"))
 	}
 	bytes := number * factor
 	if bytes > float64(math.MaxInt64) {
-		return 0, errors.New("die Größe ist zu groß")
+		return 0, errors.New(tr.T("setup.size_too_large"))
 	}
 	return int64(bytes), nil
 }
@@ -757,11 +849,11 @@ func fileExists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-func existingLabel(exists bool) string {
+func existingLabel(exists bool, tr *i18n.Translator) string {
 	if exists {
-		return "existiert"
+		return tr.T("setup.existing")
 	}
-	return "neu"
+	return tr.T("setup.new")
 }
 
 func displayEmpty(value, fallback string) string {
@@ -771,16 +863,9 @@ func displayEmpty(value, fallback string) string {
 	return value
 }
 
-func onOff(value bool) string {
+func onOff(value bool, tr *i18n.Translator) string {
 	if value {
-		return "an"
+		return tr.T("common.on")
 	}
-	return "aus"
-}
-
-func yesNo(value bool, yes, no string) string {
-	if value {
-		return yes
-	}
-	return no
+	return tr.T("common.off")
 }

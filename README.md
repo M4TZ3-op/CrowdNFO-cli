@@ -1,5 +1,7 @@
 # crowdnfo-cli
 
+**Deutsch** | [English](README.en.md)
+
 CLI-Tool, das Release-NFOs in konfigurierten Ordnern findet und NFO, MediaInfo und FileList bei CrowdNFO einreicht – einmalig (`scan`) oder dauerhaft im Hintergrund (`watch`). Ein interaktiver Einrichtungsassistent (`setup`) und eine Übersicht (`dashboard`/`stats`) ergänzen den Betrieb.
 
 - Ein einzelnes Go-Binary, **keine externen Abhängigkeiten** (nur Standardbibliothek)
@@ -95,7 +97,7 @@ Unterstützt werden:
 | Windows | `amd64` | manuell (`.exe` im ZIP) |
 | macOS | `amd64`, `arm64` | manuell |
 
-Jedes Release enthält versionierte Archive, `SHA256SUMS` und `install.sh`. Die Binaries enthalten Version, Commit und Build-Zeit; `crowdnfo-cli version` zeigt sie an.
+Jedes Release enthält versionierte Archive, `SHA256SUMS` und `install.sh`. Die Archive enthalten zusätzlich `README.md`, `README.en.md` und die Docker-Dateien. Die Binaries enthalten Version, Commit und Build-Zeit; `crowdnfo-cli version` zeigt sie an.
 
 ### Ein-Befehl-Installation auf Linux
 
@@ -123,6 +125,7 @@ Das Repository ist öffentlich; der obige `curl`-Befehl funktioniert ohne GitHub
 - Der API-Key wird vom Setup in `/var/lib/crowdnfo-cli/api-key.txt` mit Modus `0600` gespeichert. Er steht weder in der systemd-Unit noch in Kommandozeilenargumenten.
 - Vorhandene API-Key-Dateien, `state_file`, `status_file` und Logs werden weder überschrieben noch gelöscht.
 - Der Installer führt keine unbemerkten Hintergrund-Updates aus.
+- Vor dem Dienststart prüft der Installer die vorhandene Konfiguration mit `setup --non-interactive`. Fehlt der API-Key, wird die Einrichtung bei verfügbarem Terminal erneut gestartet; ohne Terminal bricht die Installation mit einem konkreten Hinweis ab, statt den Dienst wiederholt scheitern zu lassen.
 
 ### systemd-Bedienung
 
@@ -166,11 +169,11 @@ Falls der Installer nicht verwendet werden soll, lade Archiv und Prüfsummen dir
 
 ```bash
 mkdir -p /tmp/crowdnfo && cd /tmp/crowdnfo
-curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.3.0/SHA256SUMS
-curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.3.0/crowdnfo-cli_1.3.0_linux_amd64.tar.gz
+curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.0/SHA256SUMS
+curl -fLO https://github.com/M4TZ3-op/CrowdNFO-cli/releases/download/v1.4.0/crowdnfo-cli_1.4.0_linux_amd64.tar.gz
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf crowdnfo-cli_1.3.0_linux_amd64.tar.gz
-sudo install -m 0755 crowdnfo-cli_1.3.0_linux_amd64/crowdnfo-cli /usr/local/bin/crowdnfo-cli
+tar -xzf crowdnfo-cli_1.4.0_linux_amd64.tar.gz
+sudo install -m 0755 crowdnfo-cli_1.4.0_linux_amd64/crowdnfo-cli /usr/local/bin/crowdnfo-cli
 crowdnfo-cli version
 ```
 
@@ -182,13 +185,78 @@ Der Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) ba
 
 ```bash
 # Version in cmd/crowdnfo-cli/main.go anpassen
-git tag v1.3.0
-git push origin v1.3.0
+git tag v1.4.0
+git push origin v1.4.0
 ```
 
-Tags mit `-` (z. B. `v1.3.1-rc1`) werden als Pre-Release markiert und vom Installer nicht als „latest“ gewählt. Der Release-Titel lautet `crowdnfo-cli v1.3.0`; die Assets enthalten dieselbe Versionsnummer.
+Tags mit `-` (z. B. `v1.3.1-rc1`) werden als Pre-Release markiert und vom Installer nicht als „latest“ gewählt. Der Release-Titel lautet `crowdnfo-cli v1.4.0`; die Assets enthalten dieselbe Versionsnummer.
 
 Falls der Release-Schritt mit fehlenden Rechten abbricht: Im Repository unter **Settings → Actions → General → Workflow permissions** „Read and write permissions“ erlauben. Der Workflow fordert bereits `contents: write` an.
+
+## Docker
+
+Das Image wird mehrstufig gebaut und enthält im finalen Layer weder Go noch Quellcode. Es läuft als nicht privilegierter Benutzer `10001:10001`, unterstützt `watch` als Standard und beendet sich bei `SIGTERM` sauber.
+
+```bash
+# Image bauen
+docker build -t crowdnfo-cli:local .
+
+# Version und Hilfe prüfen
+docker run --rm crowdnfo-cli:local version
+docker run --rm --env CROWDNFO_LANG=en crowdnfo-cli:local --help
+```
+
+Für den Dauerbetrieb wird die Konfiguration read-only nach `/config` gemountet, die Scan-Ordner read-only nach `/media` und ein beschreibbares Volume für State/Logs nach `/data`:
+
+```bash
+mkdir -p config media
+cp config.docker.example.json config/config.json
+# config/config.json anpassen: /media als Scan-Ordner, /data als State/Log-Ziel
+printf '%s\n' 'DEIN-API-KEY' | sudo tee config/api-key.txt >/dev/null
+sudo chown 10001:10001 config/config.json config/api-key.txt
+sudo chmod 0600 config/config.json config/api-key.txt
+
+docker run -d --name crowdnfo-cli \
+  --restart unless-stopped \
+  --read-only \
+  --tmpfs /tmp:size=32m,noexec,nosuid,nodev \
+  --user 10001:10001 \
+  --cap-drop ALL \
+  --security-opt no-new-privileges \
+  --env CROWDNFO_LANG=de \
+  --volume "$PWD/config:/config:ro" \
+  --volume /srv/downloads:/media:ro \
+  --volume crowdnfo-data:/data \
+  crowdnfo-cli:local watch --config /config/config.json
+```
+
+Alternativ mit Compose:
+
+```bash
+cp config.docker.example.json config/config.json
+# config/api-key.txt mit dem echten Key anlegen und auf 0600 setzen
+docker compose up -d --build
+docker compose logs -f
+```
+
+`config.docker.example.json` verwendet `/config/api-key.txt`, `/data/state.json`, `/data/status.json` und `/data/crowdnfo-cli.log`. Der API-Key wird **nicht** in das Image, Dockerfile oder Compose-File geschrieben; er kommt aus einer read-only gemounteten Datei oder aus `CROWDNFO_API_KEY`. Scan-Ordner werden nie beschrieben. Das benannte Volume `crowdnfo-data` erhält State, Status und Logs über Container-Neustarts hinweg.
+
+Der Container verwendet standardmäßig `watch --config /config/config.json`. Andere Befehle lassen sich überschreiben:
+
+```bash
+docker run --rm --env CROWDNFO_LANG=en \
+  --volume "$PWD/config:/config:ro" \
+  --volume /srv/downloads:/media:ro \
+  crowdnfo-cli:local scan --config /config/config.json --dry-run
+```
+
+Hinweise:
+
+- `config/config.json` und `config/api-key.txt` müssen für UID/GID `10001` lesbar sein (Dateien `0600`, Verzeichnis `0755`).
+- Der Dienstbenutzer im Container benötigt Lesezugriff auf die eingebundenen Scan-Ordner. Der Container ändert keine Rechte.
+- `docker compose down` entfernt das benannte Volume nicht; `docker compose down -v` löscht State und Logs und sollte nur bewusst verwendet werden.
+- Für MediaInfo ist das CLI im Image enthalten. Eigene MediaInfo-Pfade können in der Konfiguration gesetzt werden.
+- Sprache im Container: ohne Vorgabe gilt `language` aus der Konfiguration. `CROWDNFO_LANG=de`/`en` oder `--lang` im `command` überschreibt sie für den Lauf.
 
 ## CLI
 
@@ -200,6 +268,7 @@ Befehle:
   scan       Einmaliger Scan der konfigurierten Ordner und Upload zu CrowdNFO
   watch      Dauerhafter Überwachungsmodus für unbeaufsichtigten Betrieb
   setup      Interaktive Ersteinrichtung (Konfiguration und API-Key)
+  language   Sprache anzeigen oder ändern (de/en)
   dashboard  Upload-Statistiken, letzte Releases und offene Wiederholungen
   stats      Alias für dashboard
   state      Verarbeitungsstatus (list, forget, prune)
@@ -209,6 +278,7 @@ Befehle:
 | Option | Bedeutung |
 |---|---|
 | `--config PFAD` | Konfigurationsdatei; Standard `./crowdnfo-cli.json`, sonst `$CROWDNFO_CLI_CONFIG` |
+| `--lang de\|en` | Sprache für diesen Aufruf; überschreibt `CROWDNFO_LANG` und `language` aus der Konfiguration |
 | `--folder PFAD` | Scan-Ordner, mehrfach angebbar; überschreibt `scan_folders` |
 | `--dry-run` | Nur `scan`: zeigt geplante Uploads und Ausschlüsse, führt **keine** Uploads, State-Writes, MediaInfo-Aufrufe oder Hash-Berechnungen aus |
 | `--force` | Nur `scan`: ignoriert lokalen Erfolgsstatus und Fehler-Backoff (erneuter Upload-Versuch) |
@@ -221,7 +291,7 @@ Befehle:
 
 Exit-Codes: `0` = Lauf ohne Fehler, `1` = fehlgeschlagene Uploads, ausstehende Wiederholungen (Backoff) bzw. nicht erreichbarer Scan-Ordner, `2` = Nutzungs-/Konfigurationsfehler, `3` = Authentifizierungsfehler (API-Key). Ein Lauf mit fehlgeschlagenen Uploads oder ausstehenden Wiederholungen meldet nie „OK“. `setup` endet bei Abbruch mit `0`, bei fehlenden Pflichtangaben im nicht-interaktiven Modus mit `2`; `dashboard` liefert bei Lesefehlern `1`, bei Konfigurationsfehlern `2`.
 
-`crowdnfo-cli version` zeigt die eingebettete Version sowie Commit und Build-Zeit der CI-Binaries, z. B. `crowdnfo-cli 1.3.0 (commit abc1234, built 2026-12-12T13:00:00Z)`.
+`crowdnfo-cli version` zeigt die eingebettete Version sowie Commit und Build-Zeit der CI-Binaries, z. B. `crowdnfo-cli 1.4.0 (commit abc1234, built 2026-12-12T13:00:00Z)`.
 
 `crowdnfo-cli state list` zeigt pro Release-Ordner die gespeicherten Artefakte (NFO, MediaInfo, FileList) mit Ergebnis, Zeitstempel und Fingerprint-Präfix, dazu offene Fehler mit nächstem Versuch und den Hash-Cache. `state list --json` liefert denselben Inhalt maschinenlesbar.
 
@@ -237,17 +307,18 @@ crowdnfo-cli setup --config /etc/crowdnfo-cli/config.json
 
 Ablauf:
 
-1. API-Key verdeckt eingeben; ein vorhandener Key kann mit Enter beibehalten werden
-2. API-Basis-URL (Standard `https://crowdnfo.net/api/releases`)
-3. Ein oder mehrere Scan-Ordner, durch Komma getrennt; jeder Ordner wird auf Existenz und Lesbarkeit geprüft, bei Fehlern wird erneut gefragt
-4. Upload-Arten: NFO, MediaInfo und FileList jeweils mit Ja/Nein
-5. Kategorie (optional, nur die laut API gültigen Werte)
-6. MediaInfo-Programm, falls MediaInfo-Uploads aktiv sind; ein vorhandenes `mediainfo` im `PATH` wird erkannt
-7. FileHash-Verhalten inklusive Größenlimit
-8. Optional erweiterte Werte: Watch-Intervall, Stabilitätszeit und Statusdatei
-9. Zusammenfassung ohne Geheimnisse
-10. Optionaler API-Verbindungstest (öffentlicher `GET /releases?pageSize=1`, kein Upload)
-11. Bestätigung zum Speichern; danach wird ein Dry-Run angeboten
+1. Sprache wählen (Deutsch/Englisch) und in der Konfiguration merken
+2. API-Key verdeckt eingeben; ein vorhandener Key kann mit Enter beibehalten werden
+3. API-Basis-URL (Standard `https://crowdnfo.net/api/releases`)
+4. Ein oder mehrere Scan-Ordner, durch Komma getrennt; jeder Ordner wird auf Existenz und Lesbarkeit geprüft, bei Fehlern wird erneut gefragt
+5. Upload-Arten: NFO, MediaInfo und FileList jeweils mit Ja/Nein
+6. Kategorie (optional, nur die laut API gültigen Werte)
+7. MediaInfo-Programm, falls MediaInfo-Uploads aktiv sind; ein vorhandenes `mediainfo` im `PATH` wird erkannt
+8. FileHash-Verhalten inklusive Größenlimit
+9. Optional erweiterte Werte: Watch-Intervall, Stabilitätszeit und Statusdatei
+10. Zusammenfassung ohne Geheimnisse
+11. Optionaler API-Verbindungstest (öffentlicher `GET /releases?pageSize=1`, kein Upload)
+12. Bestätigung zum Speichern; danach wird ein Dry-Run angeboten
 
 Sicherheit und Überschreiben:
 
@@ -266,6 +337,23 @@ crowdnfo-cli setup --config /etc/crowdnfo-cli/config.json --non-interactive
 ```
 
 Ohne Terminal (Pipe, Cron, Automatisierung) wartet `setup` nicht auf Eingaben. Es prüft die vorhandene Konfiguration einschließlich der Existenz/Lesbarkeit der Scan-Ordner und eines konfigurierten MediaInfo-Programms und nennt fehlende oder ungültige Pflichtangaben; bei vollständiger Konfiguration endet es ohne Änderung. Für den Dienstbetrieb `setup` als derselbe Benutzer ausführen, der später `watch` startet, damit die Key-Datei lesbar ist. Mit `CROWDNFO_NO_INTERACTIVE=1` lässt sich die interaktive Erkennung auch in Skripten erzwingen; `crowdnfo-cli` ohne Argument zeigt dann nur die Startseite bzw. den Setup-Hinweis.
+
+## Sprache
+
+Die Anwendung unterstützt Deutsch (`de`) und Englisch (`en`). Beim ersten interaktiven Start bzw. beim ersten `setup` wird die Sprache abgefragt und in der Konfiguration gespeichert. Spätere Aufrufe verwenden die gespeicherte Sprache.
+
+```bash
+# Sprache dauerhaft ändern
+crowdnfo-cli language en
+crowdnfo-cli language de --config /etc/crowdnfo-cli/config.json
+
+# Nur für einen Aufruf
+crowdnfo-cli dashboard --lang en
+crowdnfo-cli --lang en scan --dry-run
+CROWDNFO_LANG=en crowdnfo-cli scan --dry-run
+```
+
+Priorität: `--lang` vor `CROWDNFO_LANG`, danach `language` aus der Konfiguration. Ohne Angabe und ohne interaktives Terminal gilt **Deutsch** als dokumentierte Standardsprache. Die Auswahl ändert keine JSON-Schlüssel, Statuswerte, API-Felder, Exit-Codes oder technischen Werte.
 
 ## Dashboard und Statistiken
 
@@ -349,6 +437,7 @@ JSON, snake_case. Unbekannte Schlüssel sind ein Fehler (Tippfehler-Schutz). Rel
 | Schlüssel | Default | Bedeutung |
 |---|---|---|
 | `scan_folders` | – | Liste der rekursiv zu durchsuchenden Ordner (erforderlich, außer `--folder` wird genutzt) |
+| `language` | `de` | Sprache der sichtbaren Ausgaben: `de` oder `en` |
 | `api_base_url` | `https://crowdnfo.net/api/releases` | Basis-URL der Release-Endpunkte |
 | `api_key_env` | `CROWDNFO_API_KEY` | Umgebungsvariable mit dem API-Key (höchste Priorität) |
 | `api_key_file` | `""` | Datei mit dem API-Key (0600 empfohlen), genutzt wenn die Env-Variable leer ist |
@@ -668,6 +757,7 @@ Testabdeckung (Auszug): Config-Encoding (UTF-8/UTF-16/BOM), Namens-/NFO-Validier
 | Kein Release gefunden | NFO muss `<Release>/<Release>.nfo` heißen; Leerzeichen/Sonderzeichen im Ordnernamen sind laut lokaler Regel ungültig |
 | `MediaInfo nicht verfügbar` | `mediainfo` installieren (`apt install mediainfo`) oder `media_info_path` setzen |
 | `authentication failed` | API-Key prüfen (Env/Datei), Key im Profil aktiv? Exit-Code 3 |
+| `no API key configured` | Der Dienstbenutzer findet keinen Key: `sudo -u crowdnfo crowdnfo-cli setup --config /var/lib/crowdnfo-cli/config.json` ausführen oder `api_key_file` auf eine für `crowdnfo` lesbare Datei setzen |
 | `Wiederholung zurückgestellt` | Persistenter Fehler-Backoff aktiv; auf den genannten Zeitpunkt warten, `scan --force` oder `state forget <ordner>` nutzen |
 | `already submitted` | Wird als Duplikat gewertet; kein Eingriff nötig |
 | `another instance is already running` | Watch/Scan läuft bereits; Lockfile `<state_file>.lock` prüfen |
@@ -679,3 +769,7 @@ Testabdeckung (Auszug): Config-Encoding (UTF-8/UTF-16/BOM), Namens-/NFO-Validier
 ## Lizenz
 
 Dieses Projekt enthält keinen Lizenztext. Vor einer Veröffentlichung die gewünschte Lizenz ergänzen.
+
+---
+
+**Deutsch** | [English](README.en.md)

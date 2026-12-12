@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"crowdnfo-cli/internal/i18n"
 )
 
 func writeConfig(t *testing.T, content string) string {
@@ -82,6 +84,7 @@ func TestValidateRejectsInvalidValues(t *testing.T) {
 	}{
 		{"no folders", func(c *Config) { c.ScanFolders = nil }, "no scan folders"},
 		{"bad category", func(c *Config) { c.Category = "Filme" }, "invalid category"},
+		{"bad language", func(c *Config) { c.Language = "fr" }, "invalid language"},
 		{"bad mapping", func(c *Config) {
 			c.CategoryMappings = []CategoryMapping{{Category: "Filme", Keywords: []string{"x"}}}
 		}, "invalid category"},
@@ -122,6 +125,15 @@ func TestValidateRejectsInvalidValues(t *testing.T) {
 		if !strings.Contains(err.Error(), test.reason) {
 			t.Errorf("%s: error = %q, want it to mention %q", test.name, err, test.reason)
 		}
+	}
+}
+
+func TestValidateLocalizedGerman(t *testing.T) {
+	cfg := Defaults()
+	cfg.ScanFolders = nil
+	err := cfg.ValidateLocalized(i18n.New(i18n.German))
+	if err == nil || !strings.Contains(err.Error(), "Scan-Ordner") {
+		t.Errorf("German validation error = %v", err)
 	}
 }
 

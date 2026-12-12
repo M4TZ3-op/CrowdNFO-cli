@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"crowdnfo-cli/internal/i18n"
 )
 
 var validCategories = map[string]bool{
@@ -33,6 +35,8 @@ type CategoryMapping struct {
 
 type Config struct {
 	ScanFolders []string `json:"scan_folders"`
+
+	Language string `json:"language"`
 
 	APIBaseURL string `json:"api_base_url"`
 	APIKeyEnv  string `json:"api_key_env"`
@@ -82,6 +86,7 @@ type Config struct {
 
 func Defaults() *Config {
 	return &Config{
+		Language:                     "de",
 		APIBaseURL:                   "https://crowdnfo.net/api/releases",
 		APIKeyEnv:                    "CROWDNFO_API_KEY",
 		UploadNFO:                    true,
@@ -210,124 +215,136 @@ func Save(path string, cfg *Config) error {
 }
 
 func (c *Config) Validate() error {
+	return c.ValidateLocalized(i18n.New(i18n.English))
+}
+
+// ValidateLocalized validates the configuration and returns the first error in
+// the selected language.
+func (c *Config) ValidateLocalized(tr *i18n.Translator) error {
+	if tr == nil {
+		tr = i18n.New(i18n.Default)
+	}
+	if c.Language != "" && c.Language != "de" && c.Language != "en" {
+		return fmt.Errorf(tr.T("config.invalid_language"), c.Language)
+	}
 	if len(c.ScanFolders) == 0 {
-		return fmt.Errorf("no scan folders configured (scan_folders or --folder)")
+		return fmt.Errorf("%s", tr.T("config.no_folders"))
 	}
 	for i, folder := range c.ScanFolders {
 		if strings.TrimSpace(folder) == "" {
-			return fmt.Errorf("scan_folders[%d] is empty", i)
+			return fmt.Errorf(tr.T("config.folder_empty"), i)
 		}
 	}
 
 	parsed, err := url.Parse(c.APIBaseURL)
 	if err != nil {
-		return fmt.Errorf("invalid api_base_url %q: %w", c.APIBaseURL, err)
+		return fmt.Errorf(tr.T("config.api_url_invalid"), c.APIBaseURL, err)
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return fmt.Errorf("invalid api_base_url %q: scheme must be http or https", c.APIBaseURL)
+		return fmt.Errorf(tr.T("config.api_url_scheme"), c.APIBaseURL)
 	}
 	if parsed.Host == "" {
-		return fmt.Errorf("invalid api_base_url %q: missing host", c.APIBaseURL)
+		return fmt.Errorf(tr.T("config.api_url_host"), c.APIBaseURL)
 	}
 	c.APIBaseURL = strings.TrimRight(c.APIBaseURL, "/")
 
 	if strings.TrimSpace(c.APIKeyEnv) == "" {
-		return fmt.Errorf("api_key_env must not be empty")
+		return fmt.Errorf("%s", tr.T("config.api_key_env_empty"))
 	}
 	if c.Category != "" && !validCategories[c.Category] {
-		return fmt.Errorf("invalid category %q: allowed values are %s", c.Category, strings.Join(categoryNames(), ", "))
+		return fmt.Errorf(tr.T("config.category_invalid"), c.Category, strings.Join(categoryNames(), ", "))
 	}
 	c.WebhookURL = strings.TrimSpace(c.WebhookURL)
 	for i, mapping := range c.CategoryMappings {
 		if !validCategories[mapping.Category] {
-			return fmt.Errorf("category_mappings[%d]: invalid category %q", i, mapping.Category)
+			return fmt.Errorf(tr.T("config.mapping_category"), i, mapping.Category)
 		}
 		if len(mapping.Keywords) == 0 {
-			return fmt.Errorf("category_mappings[%d]: at least one keyword is required", i)
+			return fmt.Errorf(tr.T("config.mapping_keywords"), i)
 		}
 		for j, keyword := range mapping.Keywords {
 			if strings.TrimSpace(keyword) == "" {
-				return fmt.Errorf("category_mappings[%d].keywords[%d] is empty", i, j)
+				return fmt.Errorf(tr.T("config.mapping_keyword_empty"), i, j)
 			}
 		}
 	}
 
 	if c.MediaInfoTimeoutSeconds <= 0 {
-		return fmt.Errorf("media_info_timeout_seconds must be greater than 0")
+		return fmt.Errorf("%s", tr.T("config.mediainfo_timeout"))
 	}
 	for i, pattern := range c.FileListIgnore {
 		normalized := strings.ReplaceAll(strings.TrimSpace(pattern), "\\", "/")
 		probe := strings.TrimSuffix(normalized, "/")
 		if probe == "" {
-			return fmt.Errorf("filelist_ignore[%d] is empty", i)
+			return fmt.Errorf(tr.T("config.ignore_empty"), i)
 		}
 		if _, err := pathpkg.Match(probe, "probe"); err != nil {
-			return fmt.Errorf("filelist_ignore[%d] is not a valid pattern: %q", i, pattern)
+			return fmt.Errorf(tr.T("config.ignore_invalid"), i, pattern)
 		}
 	}
 	if c.MaxHashFileSizeBytes < 0 {
-		return fmt.Errorf("max_hash_file_size_bytes must not be negative")
+		return fmt.Errorf("%s", tr.T("config.hash_negative"))
 	}
 	if c.RequestTimeoutSeconds <= 0 {
-		return fmt.Errorf("request_timeout_seconds must be greater than 0")
+		return fmt.Errorf("%s", tr.T("config.request_timeout"))
 	}
 	if c.RetryMaxAttempts < 1 {
-		return fmt.Errorf("retry_max_attempts must be at least 1")
+		return fmt.Errorf("%s", tr.T("config.retry_attempts"))
 	}
 	if c.RetryInitialBackoffMS < 0 || c.RetryMaxBackoffMS < 0 {
-		return fmt.Errorf("retry backoff values must not be negative")
+		return fmt.Errorf("%s", tr.T("config.retry_backoff"))
 	}
 	if c.WatchIntervalSeconds < 1 {
-		return fmt.Errorf("watch_interval_seconds must be at least 1")
+		return fmt.Errorf("%s", tr.T("config.watch_interval"))
 	}
 	if c.FileStableSeconds < 0 {
-		return fmt.Errorf("file_stable_seconds must not be negative")
+		return fmt.Errorf("%s", tr.T("config.stable_negative"))
 	}
 	if c.LogMaxSizeBytes < 0 || c.LogMaxBackups < 0 {
-		return fmt.Errorf("log rotation values must not be negative")
+		return fmt.Errorf("%s", tr.T("config.log_values"))
 	}
 	if strings.TrimSpace(c.StateFile) == "" {
-		return fmt.Errorf("state_file must not be empty")
+		return fmt.Errorf("%s", tr.T("config.state_empty"))
 	}
 	if c.StatusFile != "" && strings.TrimSpace(c.StatusFile) == "" {
-		return fmt.Errorf("status_file must not be empty when set")
+		return fmt.Errorf("%s", tr.T("config.status_empty"))
 	}
 	if strings.TrimSpace(c.WebhookURL) != "" {
 		webhookURL, err := url.Parse(c.WebhookURL)
 		if err != nil {
-			return fmt.Errorf("invalid webhook_url %q: %w", c.WebhookURL, err)
+			return fmt.Errorf(tr.T("config.webhook_invalid"), c.WebhookURL, err)
 		}
 		if webhookURL.Scheme != "http" && webhookURL.Scheme != "https" {
-			return fmt.Errorf("invalid webhook_url %q: scheme must be http or https", c.WebhookURL)
+			return fmt.Errorf(tr.T("config.webhook_scheme"), c.WebhookURL)
 		}
 		if webhookURL.Host == "" {
-			return fmt.Errorf("invalid webhook_url %q: missing host", c.WebhookURL)
+			return fmt.Errorf(tr.T("config.webhook_host"), c.WebhookURL)
 		}
 	}
 	if c.WebhookTimeoutSeconds <= 0 {
-		return fmt.Errorf("webhook_timeout_seconds must be greater than 0")
+		return fmt.Errorf("%s", tr.T("config.webhook_timeout"))
 	}
 	if c.FailureBackoffInitialMinutes <= 0 {
-		return fmt.Errorf("failure_backoff_initial_minutes must be greater than 0")
+		return fmt.Errorf("%s", tr.T("config.backoff_initial"))
 	}
 	if c.FailureBackoffMaxMinutes < c.FailureBackoffInitialMinutes {
-		return fmt.Errorf("failure_backoff_max_minutes must be greater than or equal to failure_backoff_initial_minutes")
+		return fmt.Errorf("%s", tr.T("config.backoff_max"))
 	}
 	if c.WatchHeartbeatSeconds < 0 {
-		return fmt.Errorf("watch_heartbeat_seconds must not be negative")
+		return fmt.Errorf("%s", tr.T("config.heartbeat_negative"))
 	}
 
 	if err := c.resolvePaths(); err != nil {
 		return err
 	}
 	if c.LogFile != "" && samePath(c.StateFile, c.LogFile) {
-		return fmt.Errorf("state_file and log_file must point to different files")
+		return fmt.Errorf("%s", tr.T("config.same_state_log"))
 	}
 	if c.StatusFile != "" && samePath(c.StateFile, c.StatusFile) {
-		return fmt.Errorf("state_file and status_file must point to different files")
+		return fmt.Errorf("%s", tr.T("config.same_state_status"))
 	}
 	if c.StatusFile != "" && c.LogFile != "" && samePath(c.StatusFile, c.LogFile) {
-		return fmt.Errorf("status_file and log_file must point to different files")
+		return fmt.Errorf("%s", tr.T("config.same_status_log"))
 	}
 	return nil
 }
@@ -405,12 +422,20 @@ func (c *Config) ResolveCategory(relativePath, releaseName string) string {
 }
 
 func (c *Config) Warnings() []string {
+	return c.WarningsLocalized(i18n.New(i18n.English))
+}
+
+// WarningsLocalized returns security warnings in the selected language.
+func (c *Config) WarningsLocalized(tr *i18n.Translator) []string {
+	if tr == nil {
+		tr = i18n.New(i18n.Default)
+	}
 	var warnings []string
 	if strings.TrimSpace(c.APIKey) != "" {
-		warnings = append(warnings, "api_key is stored in the config file; prefer api_key_env or api_key_file")
+		warnings = append(warnings, tr.T("config.warn.inline_key"))
 		if runtime.GOOS != "windows" && c.path != "" {
 			if info, err := os.Stat(c.path); err == nil && info.Mode().Perm()&0o077 != 0 {
-				warnings = append(warnings, fmt.Sprintf("config file %s contains an API key but is accessible by group/other (mode %04o)", c.path, info.Mode().Perm()))
+				warnings = append(warnings, tr.T("config.warn.permissions", c.path, info.Mode().Perm()))
 			}
 		}
 	}

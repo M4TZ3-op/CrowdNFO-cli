@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"crowdnfo-cli/internal/config"
+	"crowdnfo-cli/internal/i18n"
 )
 
 type outcome struct {
@@ -41,17 +42,19 @@ func fixedSecret(value string) func() (string, error) {
 }
 
 type setupAnswers struct {
-	apiURL   string
-	folders  string
-	nfo      string
-	media    string
-	fileList string
-	category string
-	mediaBin string
-	hash     string
-	advanced string
-	test     string
-	save     string
+	language    string
+	languageSet bool
+	apiURL      string
+	folders     string
+	nfo         string
+	media       string
+	fileList    string
+	category    string
+	mediaBin    string
+	hash        string
+	advanced    string
+	test        string
+	save        string
 }
 
 func defaultAnswers(folder string) setupAnswers {
@@ -63,18 +66,29 @@ func defaultAnswers(folder string) setupAnswers {
 	}
 }
 
+func newAnswers(folder string) setupAnswers {
+	a := defaultAnswers(folder)
+	a.languageSet = true
+	return a
+}
+
 func (a setupAnswers) input() string {
-	return strings.Join([]string{
+	values := make([]string, 0, 12)
+	if a.languageSet {
+		values = append(values, a.language)
+	}
+	values = append(values,
 		a.apiURL, a.folders, a.nfo, a.media, a.fileList, a.category, a.mediaBin,
 		a.hash, a.advanced, a.test, a.save,
-	}, "\n") + "\n"
+	)
+	return strings.Join(values, "\n") + "\n"
 }
 
 func TestSetupCreatesConfigAndKeyFile(t *testing.T) {
 	t.Setenv("CROWDNFO_API_KEY", "")
 	root := t.TempDir()
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	input := defaultAnswers(root).input()
+	input := newAnswers(root).input()
 	secret := "super-secret-key"
 
 	out := runInteractive(t, configPath, input, fixedSecret(secret), nil)
@@ -145,7 +159,7 @@ func TestSetupStoresEnvironmentKeyInFile(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.json")
 	secretCalls := 0
 
-	out := runInteractive(t, configPath, defaultAnswers(root).input(), func() (string, error) {
+	out := runInteractive(t, configPath, newAnswers(root).input(), func() (string, error) {
 		secretCalls++
 		return "", nil
 	}, nil)
@@ -224,7 +238,7 @@ func TestSetupRepromptsOnInvalidFolder(t *testing.T) {
 	root := t.TempDir()
 	missing := filepath.Join(t.TempDir(), "does-not-exist")
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	a := defaultAnswers(root)
+	a := newAnswers(root)
 	a.folders = missing + "\n" + root
 	input := a.input()
 
@@ -299,7 +313,7 @@ func TestSetupTestsConnectionWithoutUpload(t *testing.T) {
 	t.Setenv("CROWDNFO_API_KEY", "env-secret")
 	root := t.TempDir()
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	a := defaultAnswers(root)
+	a := newAnswers(root)
 	a.apiURL = "https://example.test/api/releases"
 	a.test = "j"
 	input := a.input()
@@ -534,12 +548,66 @@ func TestFormatSize(t *testing.T) {
 	}
 }
 
+func TestSetupEnglishLanguageSelection(t *testing.T) {
+	t.Setenv("CROWDNFO_API_KEY", "")
+	t.Setenv("CROWDNFO_LANG", "")
+	root := t.TempDir()
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	a := newAnswers(root)
+	a.language = "2"
+	out := runInteractive(t, configPath, a.input(), fixedSecret("secret"), nil)
+	if out.err != nil {
+		t.Fatalf("Run() error = %v\n%s", out.err, out.output)
+	}
+	if !out.result.Saved || out.result.Language != i18n.English {
+		t.Fatalf("result = %+v", out.result)
+	}
+	for _, want := range []string{"CrowdNFO CLI – Setup", "1. API access", "Scan folders", "5. Summary:", "Saved:"} {
+		if !strings.Contains(out.output, want) {
+			t.Errorf("English setup output missing %q:\n%s", want, out.output)
+		}
+	}
+	for _, unwanted := range []string{"Einrichtung", "Konfiguration", "Zusammenfassung", "Nächste Schritte"} {
+		if strings.Contains(out.output, unwanted) {
+			t.Errorf("German text %q in English setup output:\n%s", unwanted, out.output)
+		}
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Language != "en" {
+		t.Errorf("language = %q, want en", cfg.Language)
+	}
+}
+
+func TestSetupNonInteractiveEnglish(t *testing.T) {
+	t.Setenv("CROWDNFO_LANG", "")
+	configPath := filepath.Join(t.TempDir(), "missing.json")
+	var output bytes.Buffer
+	_, err := Run(Options{
+		ConfigPath:  configPath,
+		Out:         &output,
+		Interactive: false,
+		Language:    "en",
+	})
+	if err == nil {
+		t.Fatal("Run() = nil error, want incomplete setup")
+	}
+	if !strings.Contains(err.Error(), "Setup requires interactive input") {
+		t.Errorf("English non-interactive error = %v", err)
+	}
+	if strings.Contains(err.Error(), "interaktive Eingabe") {
+		t.Errorf("German text in English non-interactive error: %v", err)
+	}
+}
+
 func TestSetupWritesKeyFileOnlyAfterConfirmation(t *testing.T) {
 	t.Setenv("CROWDNFO_API_KEY", "")
 	root := t.TempDir()
 	configDir := t.TempDir()
 	configPath := filepath.Join(configDir, "config.json")
-	out := runInteractive(t, configPath, defaultAnswers(root).input(), fixedSecret("secret"), nil)
+	out := runInteractive(t, configPath, newAnswers(root).input(), fixedSecret("secret"), nil)
 	if out.err != nil {
 		t.Fatalf("Run() error = %v\n%s", out.err, out.output)
 	}
@@ -558,7 +626,7 @@ func TestSetupWritesKeyFileOnlyAfterConfirmation(t *testing.T) {
 	// Same flow but abort at the final save prompt: the key file must not be created.
 	configDir2 := t.TempDir()
 	configPath2 := filepath.Join(configDir2, "config2.json")
-	a := defaultAnswers(root)
+	a := newAnswers(root)
 	a.save = "n"
 	out2 := runInteractive(t, configPath2, a.input(), fixedSecret("secret"), nil)
 	if out2.err != nil {
@@ -577,7 +645,7 @@ func TestSetupSummaryDoesNotExposeKey(t *testing.T) {
 	root := t.TempDir()
 	configPath := filepath.Join(t.TempDir(), "config.json")
 	secret := "very-secret-value"
-	out := runInteractive(t, configPath, defaultAnswers(root).input(), fixedSecret(secret), nil)
+	out := runInteractive(t, configPath, newAnswers(root).input(), fixedSecret(secret), nil)
 	if out.err != nil {
 		t.Fatal(out.err)
 	}
@@ -594,7 +662,7 @@ func TestSetupOutputUsesNoSecretInErrors(t *testing.T) {
 	root := t.TempDir()
 	configPath := filepath.Join(t.TempDir(), "config.json")
 	secret := "secret-in-error"
-	a := defaultAnswers(root)
+	a := newAnswers(root)
 	a.test = "j"
 	out := runInteractive(t, configPath, a.input(), fixedSecret(secret), func(context.Context, string) error {
 		return fmt.Errorf("connection failed")

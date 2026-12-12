@@ -54,7 +54,8 @@ jobs:
                 -ldflags "-s -w -X main.version=${version} -X main.commit=${commit} -X main.buildTime=${built_at}" \
                 -o "dist/${name}/crowdnfo-cli${ext}" ./cmd/crowdnfo-cli
 
-            cp README.md config.example.json "dist/${name}/"
+            cp README.md README.en.md config.example.json "dist/${name}/"
+            cp Dockerfile docker-compose.yml .dockerignore config.docker.example.json "dist/${name}/"
             cp install.sh "dist/${name}/"
             cp -r deploy "dist/${name}/deploy"
 
