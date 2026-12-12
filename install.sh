@@ -26,7 +26,8 @@ CONFIG_PATH="${CONFIG_DIR}/config.json"
 STATE_CONFIG="${STATE_DIR}/config.json"
 SERVICE_NAME="${CROWDNFO_SERVICE_NAME:-crowdnfo-cli}"
 SERVICE_FILE="${CROWDNFO_SERVICE_FILE:-/etc/systemd/system/${SERVICE_NAME}.service}"
-SERVICE_USER="${CROWDNFO_SERVICE_USER:-crowdnfo}"
+SERVICE_USER="${CROWDNFO_SERVICE_USER:-${SUDO_USER:-$(id -un)}}"
+SERVICE_GROUP="${CROWDNFO_SERVICE_GROUP:-}"
 TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 
 TMP_DIR=""
@@ -51,11 +52,18 @@ Das Skript muss als root laufen. Ein vorhandenes Setup unter
 Installationen legen die Konfiguration unter /var/lib/crowdnfo-cli/config.json
 ab und verlinken sie nach /etc/crowdnfo-cli/config.json.
 
+Der systemd-Dienst läuft standardmäßig als der Benutzer, der sudo aufgerufen
+hat (SUDO_USER), nicht als zusätzlicher Systembenutzer. Mit
+CROWDNFO_SERVICE_USER kann ein vorhandener Benutzer gewählt werden; root ist
+ebenfalls möglich.
+
 Umgebungsvariablen:
   GITHUB_TOKEN / GH_TOKEN   Token mit Lesezugriff auf Releases (privates Repo)
   CROWDNFO_BIN_PATH         Ziel-Binary (Standard: /usr/local/bin/crowdnfo-cli)
   CROWDNFO_CONFIG_DIR       Konfigurationsverzeichnis (Standard: /etc/crowdnfo-cli)
   CROWDNFO_STATE_DIR        State-/Konfigurationsverzeichnis (Standard: /var/lib/crowdnfo-cli)
+  CROWDNFO_SERVICE_USER     Dienstbenutzer (Standard: SUDO_USER bzw. root)
+  CROWDNFO_SERVICE_GROUP    Dienstgruppe (Standard: Primärgruppe des Dienstbenutzers)
 EOF
 }
 
@@ -215,44 +223,45 @@ find_existing_config() {
 	return 1
 }
 
-ensure_service_user() {
-	if id -u "$SERVICE_USER" >/dev/null 2>&1; then
-		return 0
+resolve_service_identity() {
+	if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
+		die "Dienstbenutzer '$SERVICE_USER' existiert nicht. Lege ihn an oder setze CROWDNFO_SERVICE_USER auf einen vorhandenen Benutzer."
 	fi
-	local nologin=/usr/sbin/nologin
-	if [ ! -x "$nologin" ]; then
-		if [ -x /sbin/nologin ]; then
-			nologin=/sbin/nologin
-		else
-			nologin=/bin/false
-		fi
-	fi
-	if command -v useradd >/dev/null 2>&1; then
-		useradd --system --home "$STATE_DIR" --shell "$nologin" "$SERVICE_USER" ||
-			die "Benutzer '$SERVICE_USER' konnte nicht angelegt werden."
-	elif command -v adduser >/dev/null 2>&1; then
-		adduser -S -H -h "$STATE_DIR" -s "$nologin" "$SERVICE_USER" ||
-			die "Benutzer '$SERVICE_USER' konnte nicht angelegt werden."
-	else
-		die "useradd/adduser fehlt; Benutzer '$SERVICE_USER' kann nicht angelegt werden."
+	if [ -z "$SERVICE_GROUP" ]; then
+		SERVICE_GROUP=$(id -gn "$SERVICE_USER") || die "Primärgruppe von '$SERVICE_USER' kann nicht ermittelt werden."
 	fi
 }
 
 ensure_dirs() {
 	install -d -m 0755 "$CONFIG_DIR" || die "Konfigurationsverzeichnis $CONFIG_DIR kann nicht angelegt werden."
 	if [ ! -d "$STATE_DIR" ]; then
-		install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_USER" "$STATE_DIR" ||
-			die "State-Verzeichnis $STATE_DIR kann nicht angelegt werden."
+		if [ "$SERVICE_USER" = "root" ]; then
+			install -d -m 0750 "$STATE_DIR" ||
+				die "State-Verzeichnis $STATE_DIR kann nicht angelegt werden."
+		else
+			install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$STATE_DIR" ||
+				die "State-Verzeichnis $STATE_DIR kann nicht angelegt werden."
+		fi
 	fi
 }
 
 run_as_user() {
-	if command -v runuser >/dev/null 2>&1; then
+	if [ "$SERVICE_USER" = "root" ]; then
+		"$@"
+	elif command -v runuser >/dev/null 2>&1; then
 		runuser -u "$SERVICE_USER" -- "$@"
 	elif command -v sudo >/dev/null 2>&1; then
 		sudo -u "$SERVICE_USER" -- "$@"
 	else
 		die "runuser/sudo fehlt; Setup kann nicht als '$SERVICE_USER' ausgeführt werden."
+	fi
+}
+
+setup_hint() {
+	if [ "$SERVICE_USER" = "root" ]; then
+		printf '%s setup --config %s' "$1" "$STATE_CONFIG"
+	else
+		printf 'sudo -u %s %s setup --config %s' "$SERVICE_USER" "$1" "$STATE_CONFIG"
 	fi
 }
 
@@ -264,7 +273,7 @@ ensure_config() {
 	else
 		info "Keine Konfiguration gefunden; starte die Einrichtung."
 		if [ ! -r /dev/tty ] || [ ! -w /dev/tty ]; then
-			die "Keine interaktive Konsole verfügbar. Führe die Einrichtung manuell aus: sudo -u $SERVICE_USER $binary setup --config $STATE_CONFIG"
+			die "Keine interaktive Konsole verfügbar. Führe die Einrichtung manuell aus: $(setup_hint "$binary")"
 		fi
 		run_as_user "$binary" setup --config "$STATE_CONFIG" </dev/tty >/dev/tty ||
 			die "Einrichtung wurde abgebrochen oder ist fehlgeschlagen."
@@ -287,19 +296,38 @@ ensure_config() {
 fix_config_permissions() {
 	local config="$1" key
 	[ -f "$config" ] || return 0
-	if ! chown "$SERVICE_USER:$SERVICE_USER" "$config" 2>/dev/null; then
+	if [ "$SERVICE_USER" = "root" ]; then
+		return 0
+	fi
+	if ! chown "$SERVICE_USER:$SERVICE_GROUP" "$config" 2>/dev/null; then
 		warn "Eigentümer der Konfiguration $config konnte nicht auf $SERVICE_USER gesetzt werden."
 		return 0
 	fi
 	chmod 0600 "$config" 2>/dev/null || true
 	key=$(json_string "$(cat "$config")" api_key_file)
 	if [ -n "$key" ] && [ -f "$key" ]; then
-		if ! chown "$SERVICE_USER:$SERVICE_USER" "$key" 2>/dev/null; then
+		if ! chown "$SERVICE_USER:$SERVICE_GROUP" "$key" 2>/dev/null; then
 			warn "Eigentümer der API-Key-Datei $key konnte nicht auf $SERVICE_USER gesetzt werden."
 			return 0
 		fi
 		chmod 0600 "$key" 2>/dev/null || true
 	fi
+}
+
+fix_runtime_permissions() {
+	local config="$1" key path
+	[ "$SERVICE_USER" = "root" ] && return 0
+	if [ -d "$STATE_DIR" ]; then
+		chown "$SERVICE_USER:$SERVICE_GROUP" "$STATE_DIR" 2>/dev/null || true
+		chmod 0750 "$STATE_DIR" 2>/dev/null || true
+	fi
+	for key in state_file status_file log_file; do
+		path=$(json_string "$(cat "$config")" "$key")
+		if [ -n "$path" ] && [ -f "$path" ]; then
+			chown "$SERVICE_USER:$SERVICE_GROUP" "$path" 2>/dev/null ||
+				warn "Eigentümer von $path konnte nicht auf $SERVICE_USER gesetzt werden."
+		fi
+	done
 }
 
 stage_binary() {
@@ -345,6 +373,26 @@ install_unit() {
 	return 0
 }
 
+prepare_unit() {
+	local source="$1" target="$TMP_DIR/${SERVICE_NAME}.service"
+	[ -f "$source" ] || return 1
+	if [ "$SERVICE_USER" = "root" ]; then
+		sed -e '/^User=/d' -e '/^Group=/d' "$source" >"$target" || return 1
+	else
+		awk -v user="$SERVICE_USER" -v group="$SERVICE_GROUP" '
+			/^\[Service\]$/ {
+				print
+				print "User=" user
+				print "Group=" group
+				next
+			}
+			/^(User|Group)=/ { next }
+			{ print }
+		' "$source" >"$target" || return 1
+	fi
+	printf '%s\n' "$target"
+}
+
 restore_unit() {
 	if [ -n "$UNIT_BACKUP" ] && [ -f "$UNIT_BACKUP" ]; then
 		install -m 0644 "$UNIT_BACKUP" "$SERVICE_FILE" || return 1
@@ -383,6 +431,7 @@ show_logs() {
 
 show_status() {
 	local display_config="$CONFIG_PATH"
+	local setup_command dashboard_command
 	if [ ! -e "$display_config" ]; then
 		display_config="$ACTIVE_CONFIG"
 	fi
@@ -396,6 +445,7 @@ show_status() {
 		printf 'Konfigurationsziel: %s\n' "$STATE_CONFIG"
 	fi
 	printf 'Dienst:           %s\n' "$SERVICE_NAME"
+	printf 'Dienstbenutzer:   %s\n' "$SERVICE_USER"
 	if systemctl is-active --quiet "$SERVICE_NAME"; then
 		printf 'Dienststatus:     aktiv\n'
 	else
@@ -407,14 +457,22 @@ show_status() {
 	systemctl --no-pager --full status "$SERVICE_NAME" 2>&1 | sed -n '1,12p' || true
 	show_logs
 
+	if [ "$SERVICE_USER" = "root" ]; then
+		setup_command="$BIN_PATH setup --config $ACTIVE_CONFIG"
+		dashboard_command="$BIN_PATH dashboard --config $display_config"
+	else
+		setup_command="sudo -u $SERVICE_USER $BIN_PATH setup --config $ACTIVE_CONFIG"
+		dashboard_command="sudo -u $SERVICE_USER $BIN_PATH dashboard --config $display_config"
+	fi
+
 	cat <<EOF
 
 Bedienung:
   sudo systemctl status $SERVICE_NAME
   sudo journalctl -u $SERVICE_NAME -f
   sudo systemctl restart $SERVICE_NAME
-  crowdnfo-cli dashboard --config $display_config
-  sudo -u $SERVICE_USER $BIN_PATH setup --config $ACTIVE_CONFIG
+  $dashboard_command
+  $setup_command
 
 Update auf die neueste stabile Version:
   curl -fsSL https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/main/install.sh | sudo -E bash
@@ -506,6 +564,41 @@ self_test() {
 
 	printf '{"state_file":"state.json"}' >"$tmp/config.json"
 	printf 'state' >"$tmp/state.json"
+	cat >"$tmp/service" <<'UNIT'
+[Service]
+Type=simple
+ExecStart=/bin/true
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+	if (
+		SERVICE_USER="testuser"
+		SERVICE_GROUP="testgroup"
+		SERVICE_NAME="test-service"
+		TMP_DIR="$tmp"
+		unit=$(prepare_unit "$tmp/service")
+		grep -q '^User=testuser$' "$unit" &&
+			grep -q '^Group=testgroup$' "$unit"
+	); then
+		printf 'ok: unit gets configured service user\n'
+	else
+		printf 'FAIL: unit gets configured service user\n'
+		failures=$((failures + 1))
+	fi
+	if (
+		SERVICE_USER="root"
+		SERVICE_NAME="test-service"
+		TMP_DIR="$tmp"
+		unit=$(prepare_unit "$tmp/service")
+		! grep -q '^User=' "$unit" &&
+			! grep -q '^Group=' "$unit"
+	); then
+		printf 'ok: root service has no User/Group lines\n'
+	else
+		printf 'FAIL: root service has no User/Group lines\n'
+		failures=$((failures + 1))
+	fi
 	if (
 		CONFIG_PATH="$tmp/config.json"
 		STATE_CONFIG="$tmp/other-config.json"
@@ -588,10 +681,11 @@ main() {
 	[ -f "$release_dir/crowdnfo-cli" ] || die "Binary im Release-Archiv fehlt."
 	stage_binary "$release_dir/crowdnfo-cli"
 
-	ensure_service_user
+	resolve_service_identity
 	ensure_dirs
 	ensure_config "$STAGED_BIN"
 	fix_config_permissions "$ACTIVE_CONFIG"
+	fix_runtime_permissions "$ACTIVE_CONFIG"
 
 	if systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
 		SERVICE_WAS_ACTIVE=1
@@ -599,7 +693,10 @@ main() {
 		systemctl stop "$SERVICE_NAME" || die "Dienst $SERVICE_NAME kann nicht gestoppt werden."
 	fi
 
-	if ! install_unit "$release_dir/deploy/crowdnfo-cli.service"; then
+	local unit_to_install
+	unit_to_install=$(prepare_unit "$release_dir/deploy/crowdnfo-cli.service") ||
+		die "systemd-Unit kann nicht vorbereitet werden."
+	if ! install_unit "$unit_to_install"; then
 		warn "systemd-Unit konnte nicht installiert werden."
 		restore_unit || true
 		if [ "$SERVICE_WAS_ACTIVE" -eq 1 ]; then

@@ -96,10 +96,12 @@ curl -fsSL https://raw.githubusercontent.com/M4TZ3-op/CrowdNFO-cli/main/install.
 Das Skript erkennt Linux und `amd64`/`arm64`, lädt die neueste **stabile** Version (keine Pre-Releases), prüft die SHA-256-Prüfsumme und bricht bei Abweichungen ab. Für die Ersteinrichtung wird ein Terminal benötigt; ohne TTY bricht der Installer mit einem Hinweis ab. Danach:
 
 - installiert es das Binary nach `/usr/local/bin/crowdnfo-cli`,
-- legt den nicht privilegierten Benutzer `crowdnfo` an,
+- verwendet als Dienstbenutzer standardmäßig den Benutzer, der `sudo` aufgerufen hat (`SUDO_USER`); mit `CROWDNFO_SERVICE_USER` kann ein vorhandener Benutzer gewählt werden,
 - startet bei fehlender Konfiguration den vorhandenen Einrichtungsassistenten,
 - richtet den systemd-Dienst `crowdnfo-cli` für `watch` ein und startet ihn,
-- zeigt Version, Dienststatus, letzte Logs und die wichtigsten Befehle.
+- zeigt Version, Dienstbenutzer, Dienststatus, letzte Logs und die wichtigsten Befehle.
+
+Es wird **kein zusätzlicher Systembenutzer** angelegt. Der Dienst läuft mit den Rechten des gewählten Benutzers; dieser muss die Scan-Ordner lesen und die State-/Logpfade beschreiben können.
 
 Das Repository ist derzeit privat. Deshalb funktioniert die Raw-URL nur nach Anmeldung. Für die Ein-Befehl-Variante mit GitHub CLI:
 
@@ -121,8 +123,8 @@ Bei einem öffentlichen Repository genügt der einfache `curl`-Befehl. Der Insta
 ### Konfiguration, API-Key und State
 
 - Eine vorhandene Konfiguration unter `/etc/crowdnfo-cli/config.json` wird **unverändert** verwendet.
-- Bei einer bestehenden Konfiguration müssen `state_file`, `status_file` und `log_file` auf Pfade zeigen, die der Benutzer `crowdnfo` beschreiben darf (empfohlen: `/var/lib/crowdnfo-cli`). Der Installer ändert diese Pfade nicht. Konfiguration und Key-Datei werden für den Dienst lesbar gemacht.
-- Neuinstallationen legen die Konfiguration unter `/var/lib/crowdnfo-cli/config.json` ab und verlinken sie nach `/etc/crowdnfo-cli/config.json`. API-Key-Datei, State und Logs liegen dann im service-eigenen `/var/lib/crowdnfo-cli`.
+- Bei einer bestehenden Konfiguration müssen `state_file`, `status_file` und `log_file` auf Pfade zeigen, die der Dienstbenutzer beschreiben darf (empfohlen: `/var/lib/crowdnfo-cli`). Der Installer ändert diese Pfade nicht. Konfiguration und Key-Datei werden für den Dienst lesbar gemacht.
+- Neuinstallationen legen die Konfiguration unter `/var/lib/crowdnfo-cli/config.json` ab und verlinken sie nach `/etc/crowdnfo-cli/config.json`. API-Key-Datei, State und Logs liegen dann unter `/var/lib/crowdnfo-cli` und gehören dem Dienstbenutzer.
 - Vorhandene API-Key-Dateien, `state_file`, `status_file` und Logs werden weder überschrieben noch gelöscht.
 - Der Installer führt keine unbemerkten Hintergrund-Updates aus.
 
@@ -132,12 +134,15 @@ Bei einem öffentlichen Repository genügt der einfache `curl`-Befehl. Der Insta
 sudo systemctl status crowdnfo-cli
 sudo journalctl -u crowdnfo-cli -f
 sudo systemctl restart crowdnfo-cli
-crowdnfo-cli dashboard --config /etc/crowdnfo-cli/config.json
-sudo -u crowdnfo /usr/local/bin/crowdnfo-cli setup \
+
+# Wenn der Dienst als nicht-root-Benutzer läuft:
+sudo -u DEIN_BENUTZER /usr/local/bin/crowdnfo-cli dashboard \
+  --config /etc/crowdnfo-cli/config.json
+sudo -u DEIN_BENUTZER /usr/local/bin/crowdnfo-cli setup \
   --config /var/lib/crowdnfo-cli/config.json
 ```
 
-Der Dienst läuft als Benutzer/Gruppe `crowdnfo`, nicht als root. Die Scan-Ordner müssen für diesen Benutzer lesbar sein.
+Der Dienst läuft als der in der Unit eingetragene Benutzer. Der Installer setzt dort standardmäßig `SUDO_USER` ein; ohne `User=`/`Group=` würde systemd den Dienst als root ausführen. Die Scan-Ordner müssen für den Dienstbenutzer lesbar sein.
 
 ### Update
 
@@ -174,11 +179,11 @@ Der Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) ba
 
 ```bash
 # Version in cmd/crowdnfo-cli/main.go anpassen
-git tag v1.2.2
-git push origin v1.2.2
+git tag v1.2.3
+git push origin v1.2.3
 ```
 
-Tags mit `-` (z. B. `v1.2.2-rc1`) werden als Pre-Release markiert und vom Installer nicht als „latest“ gewählt. Der Release-Titel lautet `crowdnfo-cli v1.2.2`; die Assets enthalten dieselbe Versionsnummer.
+Tags mit `-` (z. B. `v1.2.3-rc1`) werden als Pre-Release markiert und vom Installer nicht als „latest“ gewählt. Der Release-Titel lautet `crowdnfo-cli v1.2.3`; die Assets enthalten dieselbe Versionsnummer.
 
 Falls der Release-Schritt mit fehlenden Rechten abbricht: Im Repository unter **Settings → Actions → General → Workflow permissions** „Read and write permissions“ erlauben. Der Workflow fordert bereits `contents: write` an.
 
@@ -212,7 +217,7 @@ Befehle:
 
 Exit-Codes: `0` = Lauf ohne Fehler, `1` = fehlgeschlagene Uploads, ausstehende Wiederholungen (Backoff) bzw. nicht erreichbarer Scan-Ordner, `2` = Nutzungs-/Konfigurationsfehler, `3` = Authentifizierungsfehler (API-Key). Ein Lauf mit fehlgeschlagenen Uploads oder ausstehenden Wiederholungen meldet nie „OK“. `setup` endet bei Abbruch mit `0`, bei fehlenden Pflichtangaben im nicht-interaktiven Modus mit `2`; `dashboard` liefert bei Lesefehlern `1`, bei Konfigurationsfehlern `2`.
 
-`crowdnfo-cli version` zeigt die eingebettete Version sowie Commit und Build-Zeit der CI-Binaries, z. B. `crowdnfo-cli 1.2.2 (commit abc1234, built 2026-12-12T13:00:00Z)`.
+`crowdnfo-cli version` zeigt die eingebettete Version sowie Commit und Build-Zeit der CI-Binaries, z. B. `crowdnfo-cli 1.2.3 (commit abc1234, built 2026-12-12T13:00:00Z)`.
 
 `crowdnfo-cli state list` zeigt pro Release-Ordner die gespeicherten Artefakte (NFO, MediaInfo, FileList) mit Ergebnis, Zeitstempel und Fingerprint-Präfix, dazu offene Fehler mit nächstem Versuch und den Hash-Cache. `state list --json` liefert denselben Inhalt maschinenlesbar.
 
@@ -508,17 +513,30 @@ SIGINT/SIGTERM beenden den Watch-Modus sauber: Das laufende Release wird abgesch
 
 ## Hintergrundbetrieb unter Linux (systemd, empfohlen)
 
-Der Ein-Befehl-Installer aus dem Abschnitt [Installation mit fertigen Binaries](#installation-mit-fertigen-binaries) übernimmt Benutzer, Verzeichnisse, systemd-Unit und Start automatisch. Die folgenden Schritte sind die manuelle Variante.
+Der Ein-Befehl-Installer aus dem Abschnitt [Installation mit fertigen Binaries](#installation-mit-fertigen-binaries) übernimmt Verzeichnisse, systemd-Unit und Start automatisch. Die folgenden Schritte sind die manuelle Variante.
 
 ```bash
-sudo useradd --system --home /var/lib/crowdnfo-cli --shell /usr/sbin/nologin crowdnfo
-sudo install -d -o crowdnfo -g crowdnfo /var/lib/crowdnfo-cli /etc/crowdnfo-cli
+sudo install -d -m 0755 /etc/crowdnfo-cli
+sudo install -d -m 0750 -o "$USER" -g "$(id -gn)" /var/lib/crowdnfo-cli
 sudo install -m 0755 crowdnfo-cli /usr/local/bin/crowdnfo-cli
 sudo install -m 0644 deploy/crowdnfo-cli.service /etc/systemd/system/crowdnfo-cli.service
-sudo install -m 0600 -o root -g crowdnfo deploy/crowdnfo-cli.env.example /etc/crowdnfo-cli/crowdnfo-cli.env
-sudo cp config.example.json /etc/crowdnfo-cli/config.json
+sudo install -m 0644 config.example.json /etc/crowdnfo-cli/config.json
 sudo editor /etc/crowdnfo-cli/config.json
 ```
+
+Optional den Dienstbenutzer in der Unit eintragen. Ohne `User=`/`Group=` läuft der Dienst als root:
+
+```bash
+sudo editor /etc/systemd/system/crowdnfo-cli.service
+```
+
+```ini
+[Service]
+User=dein-benutzer
+Group=deine-gruppe
+```
+
+Der gewählte Benutzer muss `/var/lib/crowdnfo-cli` beschreiben und die Scan-Ordner lesen können.
 
 Für den Dienst absolute Pfade verwenden, damit `ProtectSystem=strict` nicht in die Quere kommt:
 
@@ -538,9 +556,9 @@ sudo systemctl enable --now crowdnfo-cli
 journalctl -u crowdnfo-cli -f
 ```
 
-Der Dienst läuft als Benutzer `crowdnfo` und braucht **Leserechte** auf die Scan-Ordner. Bei Bedarf in der Unit `ReadOnlyPaths=/srv/downloads` ergänzen. `Restart=on-failure` startet nach Abstürzen neu; der State verhindert doppelte Uploads.
+Der Dienst läuft als der in der Unit eingetragene Benutzer bzw. als root, wenn keine `User=`-Zeile gesetzt ist. Bei Bedarf in der Unit `ReadOnlyPaths=/srv/downloads` ergänzen. `Restart=on-failure` startet nach Abstürzen neu; der State verhindert doppelte Uploads.
 
-Für den Key im Dienstbetrieb: entweder `CROWDNFO_API_KEY` in der Env-Datei setzen oder `api_key_file` auf eine für `crowdnfo` lesbare Datei zeigen lassen. Soll `setup` die Key-Datei anlegen, den Assistenten als Dienstbenutzer bzw. mit passenden Verzeichnisrechten ausführen; die Key-Datei wird mit `0600` erstellt.
+Für den Key im Dienstbetrieb: entweder `CROWDNFO_API_KEY` in einer Env-Datei setzen oder `api_key_file` auf eine für den Dienstbenutzer lesbare Datei zeigen lassen. Soll `setup` die Key-Datei anlegen, den Assistenten als Dienstbenutzer ausführen; die Key-Datei wird mit `0600` erstellt.
 
 ## Hintergrundbetrieb unter Windows (Task Scheduler)
 
@@ -603,7 +621,7 @@ Die Artefaktstatus im JSON sind `uploaded`, `duplicate`, `rejected`, `skipped`, 
 - API-Key bevorzugt über `CROWDNFO_API_KEY` oder `api_key_file` (0600); Inline-`api_key` erzeugt eine Warnung.
 - `setup` liest den Key verdeckt, zeigt und loggt ihn nie und schreibt eine neue Key-Datei atomar mit `0600` erst nach der letzten Bestätigung. Ein vorhandener Inline-Key kann in die Key-Datei migriert werden.
 - `dashboard`/`stats` geben keine API-Keys aus und ersetzen bekannte lokale Pfade in Fehlertexten durch `<Pfad>`.
-- Empfohlene Rechte: Config `0640 root:crowdnfo`, Env-Datei `0600 root:crowdnfo`, State/Status/Logs `0600` im Besitz des Dienstbenutzers.
+- Empfohlene Rechte: Config und Key-Datei `0600` im Besitz des Dienstbenutzers, Env-Datei `0600` im Besitz von root, State/Status/Logs `0600` im Besitz des Dienstbenutzers. Der Installer legt keinen zusätzlichen Benutzer an; der Dienst läuft als `SUDO_USER` bzw. `CROWDNFO_SERVICE_USER` (oder als root, wenn keine User-Zeile gesetzt ist).
 - `scan`/`watch`/`dashboard` verändern keine Quelldateien; sie schreiben State, Status, Logs und Lockfile. `setup` schreibt zusätzlich die Konfiguration und optional die Key-Datei.
 - Eine beschädigte State-Datei wird beim Öffnen (auch von `dashboard`) nach `<state_file>.corrupt-<zeitstempel>` verschoben; das ist die einzige Reparaturmaßnahme.
 - Quellordner niemals als State-/Status-/Log-/Key-Ziel konfigurieren; das Tool warnt beim Start, falls doch, und schließt seine eigenen Dateien (inkl. Config und API-Key-Datei) aus FileList und Snapshots aus.
