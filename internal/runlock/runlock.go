@@ -54,7 +54,8 @@ func Acquire(path string, staleAfter time.Duration) (*Lock, error) {
 	if err == nil {
 		var existing Info
 		if json.Unmarshal(data, &existing) == nil && existing.Heartbeat.After(time.Now().Add(-staleAfter)) {
-			return nil, fmt.Errorf("%w (PID %d)", ErrLocked, existing.PID)
+			return nil, fmt.Errorf("%w (PID %d, heartbeat %s ago, lock file %s)",
+				ErrLocked, existing.PID, time.Since(existing.Heartbeat).Round(time.Second), path)
 		}
 	} else if !os.IsNotExist(err) {
 		return nil, fmt.Errorf("cannot read lock file %s: %w", path, err)

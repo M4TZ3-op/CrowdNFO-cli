@@ -605,7 +605,7 @@ No external Go dependencies are used. Docker tests use no real API key and perfo
 | `no API key configured` | Run setup as the service user: `sudo -u crowdnfo crowdnfo-cli setup --config /var/lib/crowdnfo-cli/config.json`, or point `api_key_file` to a file readable by `crowdnfo` |
 | Retry deferred | Failure backoff is active; wait, use `scan --force` or `state forget <folder>` |
 | `already submitted` | Treated as duplicate; no action required |
-| `another instance is already running` | Watch/scan already running; check `<state_file>.lock`. In Docker: `docker compose stop`, then `docker compose run --rm crowdnfo-cli scan`, then `docker compose start`. `scan --dry-run`, `dashboard` and `state list` need no lock |
+| `another instance is already running` | Watch/scan already running; the message names the PID, heartbeat age and lock file. If no process is left, stop the watcher and delete `<state_file>.lock`. In Docker: `docker compose stop`, `docker compose run --rm crowdnfo-cli scan`, `docker compose start`; `scan --dry-run`, `dashboard` and `state list` need no lock |
 | Setup requires interactive input | Setup without a terminal and missing/invalid config; run in a terminal or add required fields manually |
 | Dashboard shows `n/a` for skipped | No `status_file`/status report exists; state does not store skipped uploads |
 | Watcher heartbeat stale | Watch process stopped/hung or lock file from another run; check process state |

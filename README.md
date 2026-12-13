@@ -835,7 +835,7 @@ Testabdeckung (Auszug): Config-Encoding (UTF-8/UTF-16/BOM), Namens-/NFO-Validier
 | `no API key configured` | Der Dienstbenutzer findet keinen Key: `sudo -u crowdnfo crowdnfo-cli setup --config /var/lib/crowdnfo-cli/config.json` ausführen oder `api_key_file` auf eine für `crowdnfo` lesbare Datei setzen |
 | `Wiederholung zurückgestellt` | Persistenter Fehler-Backoff aktiv; auf den genannten Zeitpunkt warten, `scan --force` oder `state forget <ordner>` nutzen |
 | `already submitted` | Wird als Duplikat gewertet; kein Eingriff nötig |
-| `another instance is already running` | Watch/Scan läuft bereits; Lockfile `<state_file>.lock` prüfen. Im Container: `docker compose stop`, dann `docker compose run --rm crowdnfo-cli scan`, danach `docker compose start`. `scan --dry-run`, `dashboard` und `state list` benötigen kein Lock |
+| `another instance is already running` | Watch/Scan läuft bereits; die Meldung nennt PID, Heartbeat-Alter und Lockdatei. Läuft wirklich kein Prozess mehr, den Watch stoppen und `<state_file>.lock` löschen. Im Container: `docker compose stop`, `docker compose run --rm crowdnfo-cli scan`, `docker compose start`; `scan --dry-run`, `dashboard` und `state list` benötigen kein Lock |
 | `Setup benötigt eine interaktive Eingabe` | `setup` ohne Terminal und mit fehlender/ungültiger Konfiguration; im Terminal starten oder die genannten Pflichtfelder manuell ergänzen |
 | `dashboard`: überall `k. A.` bei Übersprungen | Kein `status_file` konfiguriert bzw. noch kein Statusbericht vorhanden; der State speichert übersprungene Uploads nicht |
 | `Watcher: Heartbeat veraltet` | Watch-Prozess beendet/hängt oder Lockfile eines anderen Laufs; Heartbeat älter als 5 Minuten, Prozessstatus prüfen |

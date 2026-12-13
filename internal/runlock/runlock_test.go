@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -17,8 +18,16 @@ func TestAcquireRejectsSecondInstance(t *testing.T) {
 	}
 	defer first.Release()
 
-	if _, err := Acquire(path, time.Minute); !errors.Is(err, ErrLocked) {
+	_, err = Acquire(path, time.Minute)
+	if !errors.Is(err, ErrLocked) {
 		t.Fatalf("second Acquire() error = %v, want ErrLocked", err)
+	}
+	// The message must name the lock file and show how fresh the heartbeat is,
+	// otherwise users cannot tell a live watcher from a leftover lock.
+	for _, want := range []string{"PID", "heartbeat", path} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
 	}
 }
 
